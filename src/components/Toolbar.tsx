@@ -3,6 +3,7 @@ import './Toolbar.css';
 
 interface ToolbarProps {
   onExport?: () => void;
+  onExportPdf?: () => void;
   onCopy?: () => void;
   onExportHtml?: () => void;
   leftPanelOpen: boolean;
@@ -15,7 +16,7 @@ interface ToolbarProps {
   onPageNavigate: (page: number) => void;
 }
 
-export function Toolbar({ onExport, onCopy, onExportHtml, leftPanelOpen, rightPanelOpen, regionSelectMode,
+export function Toolbar({ onExport, onExportPdf, onCopy, onExportHtml, leftPanelOpen, rightPanelOpen, regionSelectMode,
   onToggleLeftPanel, onToggleRightPanel, onToggleRegionSelect, onFitWidth, onPageNavigate }: ToolbarProps) {
   const { currentPdf, currentWebDocument, viewMode, setViewMode, currentPage, totalPages,
     zoom, zoomIn, zoomOut, zoomReset, theme, toggleTheme, setSettingsOpen, setCurrentPdf, setCurrentWebDocument } = useAppStore();
@@ -38,7 +39,7 @@ export function Toolbar({ onExport, onCopy, onExportHtml, leftPanelOpen, rightPa
           </button>
           <button className="btn-icon" onClick={zoomOut} title="축소 (-)">−</button>
           <button className="zoom-label" onClick={zoomReset} title="100%로 초기화 (0)">{Math.round(zoom * 100)}%</button>
-          <button className="btn-icon" onClick={zoomIn} title="확대 (+)">＋</button>
+          <button className="btn-icon" onClick={zoomIn} title="확대 (+)">+</button>
           <button className="btn toolbar-fit" onClick={onFitWidth} title="논문을 가운데 영역 너비에 맞춤 (W)">너비 맞춤</button>
           <div className="toolbar-divider" />
           <input type="number" className="page-input" value={currentPage} min={1} max={totalPages}
@@ -48,14 +49,15 @@ export function Toolbar({ onExport, onCopy, onExportHtml, leftPanelOpen, rightPa
       )}
       <div className="toolbar-right">
         {viewMode === 'reader' && <button className={`btn-icon panel-toggle ${leftPanelOpen ? 'active' : ''}`}
-          onClick={onToggleLeftPanel} title="목차 패널 열기/접기">☰</button>}
+          onClick={onToggleLeftPanel} title="목차 패널 열기/닫기">☰</button>}
         {viewMode !== 'library' && <button className={`btn panel-toggle ${rightPanelOpen ? 'active' : ''}`}
-          onClick={onToggleRightPanel} title="AI 대화 패널 열기/접기">AI</button>}
+          onClick={onToggleRightPanel} title="AI 대화 패널 열기/닫기">AI</button>}
         {viewMode !== 'library' && <button className="btn" onClick={onExport}>Markdown 내보내기</button>}
+        {viewMode !== 'library' && <button className="btn" onClick={onExportPdf}>PDF로 저장</button>}
         {viewMode === 'web' && <button className="btn" onClick={onCopy}>문서 복사</button>}
         {viewMode === 'web' && <button className="btn" onClick={onExportHtml}>HTML 내보내기</button>}
-        <button className="btn-icon" onClick={toggleTheme}>{theme === 'dark' ? '☀' : '☾'}</button>
-        <button className="btn-icon" onClick={() => setSettingsOpen(true)}>⚙</button>
+        <button className="btn-icon" onClick={toggleTheme} title="테마 전환">{theme === 'dark' ? '☀' : '◐'}</button>
+        <button className="btn-icon" onClick={() => setSettingsOpen(true)} title="설정">⚙</button>
       </div>
     </div>
   );

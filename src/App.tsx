@@ -439,6 +439,30 @@ function App() {
     downloadBlob(html, 'text/html;charset=utf-8', `${safeFileName(currentWebDocument.title)}.html`);
   }, [currentWebDocument]);
 
+  const exportPdf = useCallback(() => {
+    // Preserve a source PDF rather than rebuilding it from rendered canvases.
+    // This keeps selectable text, vector figures, links, and metadata intact.
+    if (currentPdf) {
+      downloadBlob(new Blob([currentPdf.data], { type: 'application/pdf' }), `${safeFileName(currentPdf.name.replace(/\.pdf$/i, ''))}.pdf`);
+      return;
+    }
+    if (!currentWebDocument) return;
+    const article = window.document.querySelector<HTMLElement>('.web-document');
+    const clone = article?.cloneNode(true) as HTMLElement | undefined;
+    clone?.querySelectorAll('.web-note-anchor,.citation-popover,.render-diagnostics,.code-block-toolbar').forEach((node) => node.remove());
+    const body = clone?.outerHTML || `<article><h1>${escapeHtml(currentWebDocument.title)}</h1><pre>${escapeHtml(webDocumentMarkdown(currentWebDocument))}</pre></article>`;
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      window.alert('PDF 저장 창을 열 수 없습니다. 팝업 차단을 해제한 뒤 다시 시도하세요.');
+      return;
+    }
+    const title = escapeHtml(currentWebDocument.title || 'SelvReader 문서');
+    printWindow.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${title}</title><style>
+      @page{size:A4;margin:17mm}*{box-sizing:border-box}body{margin:0;color:#18181b;background:#fff;font:11pt/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}article{max-width:100%}header{padding-bottom:14px;margin-bottom:18px;border-bottom:1px solid #d4d4d8}h1{font-size:24pt;line-height:1.25;margin:6px 0 0}h2{font-size:16pt;margin:26px 0 8px}h3{font-size:13pt;margin:20px 0 6px}p{margin:9px 0}a{color:#5b21b6;text-decoration:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;padding:12px;background:#f4f4f5;border:1px solid #e4e4e7;border-radius:7px;font:9pt/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre code{background:transparent;padding:0}blockquote,.callout{margin:12px 0;padding:10px 12px;border-left:4px solid #8b5cf6;background:#f5f3ff;border-radius:4px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:9.5pt}th,td{padding:6px 8px;border:1px solid #d4d4d8;text-align:left;vertical-align:top}th{background:#f4f4f5}img,svg{max-width:100%;height:auto}.source-badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#ede9fe;color:#6d28d9;font-size:8pt}.citation-registry{margin-top:26px;padding-top:12px;border-top:1px solid #d4d4d8}.web-highlight{color:inherit!important}@media print{a{color:#18181b}.code-block,table{break-inside:avoid}}
+    </style></head><body>${body}<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),150));</script></body></html>`);
+    printWindow.document.close();
+  }, [currentPdf, currentWebDocument]);
+
   const resizePanel = useCallback((side: 'left' | 'right', event: React.MouseEvent) => {
     event.preventDefault();
     const startX = event.clientX;
@@ -468,7 +492,7 @@ function App() {
 
   return (
     <div className="app" id="selvreader-app">
-      <Toolbar onExport={exportMarkdown} onCopy={() => void copyWebDocument()} onExportHtml={exportHtml} leftPanelOpen={leftPanelOpen} rightPanelOpen={rightPanelOpen}
+      <Toolbar onExport={exportMarkdown} onExportPdf={exportPdf} onCopy={() => void copyWebDocument()} onExportHtml={exportHtml} leftPanelOpen={leftPanelOpen} rightPanelOpen={rightPanelOpen}
         onToggleLeftPanel={toggleLeftPanel} onToggleRightPanel={toggleRightPanel}
         regionSelectMode={regionSelectMode} onToggleRegionSelect={() => setRegionSelectMode((enabled) => !enabled)}
         onFitWidth={() => setFitWidthRequest((value) => value + 1)}
@@ -587,8 +611,10 @@ function webDocumentMarkdown(webDocument: WebDocument) {
   return sections.filter(Boolean).join('\n\n');
 }
 
-function downloadBlob(content: string, type: string, name: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
+function downloadBlob(content: string | Blob, typeOrName: string, optionalName?: string) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: typeOrName });
+  const name = content instanceof Blob ? typeOrName : optionalName || 'download';
+  const url = URL.createObjectURL(blob);
   const anchor = window.document.createElement('a');
   anchor.href = url;
   anchor.download = name;
