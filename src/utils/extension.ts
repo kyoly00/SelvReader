@@ -10,7 +10,17 @@ export interface ExtensionSettings {
   rememberKey: boolean;
   enabled: boolean;
   autoOpenPdf: boolean;
+  sidePanelEnabled: boolean;
   hasApiKey: boolean;
+}
+
+export interface SidePanelContext {
+  selection: string;
+  context?: string;
+  title?: string;
+  sourceUrl?: string;
+  focus?: boolean;
+  imageDataUrl?: string;
 }
 
 export interface AIRequest {
@@ -83,6 +93,7 @@ interface ExtensionResponse {
   document?: WebDocument | null;
   documents?: WebDocument[];
   id?: string;
+  sidePanelContext?: SidePanelContext | null;
 }
 
 interface ChromeRuntimeLike {
@@ -129,6 +140,15 @@ export async function requestAI(request: AIRequest): Promise<AIResult> {
   const response = await sendExtensionMessage({ type: 'AI_REQUEST', request });
   if (!response.result) throw new Error('AI 응답이 비어 있습니다.');
   return response.result;
+}
+
+export async function getSidePanelContext(): Promise<SidePanelContext | null> {
+  const response = await sendExtensionMessage({ type: 'GET_SIDE_PANEL_CONTEXT' });
+  return response.sidePanelContext || null;
+}
+
+export async function clearSidePanelContext(): Promise<void> {
+  await sendExtensionMessage({ type: 'CLEAR_SIDE_PANEL_CONTEXT' });
 }
 
 export async function getWebDocument(id: string): Promise<WebDocument | null> {

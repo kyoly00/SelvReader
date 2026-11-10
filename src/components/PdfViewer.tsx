@@ -58,6 +58,14 @@ interface PageInfo {
   height: number;
 }
 
+// Higher values make a Retina canvas sharper but grow memory quadratically.
+// Three physical pixels per CSS pixel keeps 2x/3x panels crisp without making
+// a large, zoomed PDF page impractically expensive to render.
+const MAX_OUTPUT_SCALE = 3;
+function getOutputScale() {
+  return Math.min(Math.max(window.devicePixelRatio || 1, 1), MAX_OUTPUT_SCALE);
+}
+
 export function PdfViewer({
   highlights,
   notes,
@@ -96,7 +104,7 @@ export function PdfViewer({
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const observerRef = useRef<IntersectionObserver | null>(null);
   const renderingRef = useRef<Set<number>>(new Set());
-  const renderedZoomRef = useRef<Map<number, number>>(new Map());
+  const renderedZoomRef = useRef<Map<number, string>>(new Map());
   const regionDragRef = useRef<RegionDrag | null>(null);
   const previousZoomRef = useRef(zoom);
   const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
@@ -108,6 +116,7 @@ export function PdfViewer({
   const [renderError, setRenderError] = useState('');
   const [regionDrag, setRegionDrag] = useState<RegionDrag | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+  const [outputScale, setOutputScale] = useState(getOutputScale);
   const fallbackUrl = useMemo(() => currentPdf
     ? URL.createObjectURL(new Blob([currentPdf.data], { type: 'application/pdf' }))
     : '', [currentPdf]);
@@ -115,6 +124,23 @@ export function PdfViewer({
   useEffect(() => {
     return () => { if (fallbackUrl) URL.revokeObjectURL(fallbackUrl); };
   }, [fallbackUrl]);
+
+  useEffect(() => {
+    const updateOutputScale = () => setOutputScale((current) => {
+      const next = getOutputScale();
+      return next === current ? current : next;
+    });
+    // Browser zoom and moving the tab between displays can change DPR after
+    // the page was rendered. Re-rendering prevents a 1x canvas being scaled
+    // on a Retina screen.
+    window.addEventListener('resize', updateOutputScale);
+    const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    media.addEventListener('change', updateOutputScale);
+    return () => {
+      window.removeEventListener('resize', updateOutputScale);
+      media.removeEventListener('change', updateOutputScale);
+    };
+  }, []);
 
   useEffect(() => {
     if (!openNoteId) return;
@@ -228,12 +254,13 @@ export function PdfViewer({
     const pdf = pdfDocRef.current;
     const canvas = canvasRefs.current.get(pageNum);
     if (!pdf || !canvas || renderingRef.current.has(pageNum)) return;
-    if (renderedZoomRef.current.get(pageNum) === zoom) return;
+    const renderKey = `${zoom}:${outputScale}`;
+    if (renderedZoomRef.current.get(pageNum) === renderKey) return;
     renderingRef.current.add(pageNum);
 
     try {
       const page = await pdf.getPage(pageNum);
-      const outputViewport = page.getViewport({ scale: zoom * window.devicePixelRatio });
+      const outputViewport = page.getViewport({ scale: zoom * outputScale });
       const displayViewport = page.getViewport({ scale: zoom });
       const context = canvas.getContext('2d');
       if (!context) return;
@@ -270,7 +297,7 @@ export function PdfViewer({
         });
         await textLayer.render();
       }
-      renderedZoomRef.current.set(pageNum, zoom);
+      renderedZoomRef.current.set(pageNum, renderKey);
     } catch (reason) {
       console.error(`페이지 ${pageNum} 렌더링 실패`, reason);
       const message = reason instanceof Error ? reason.message : '페이지 렌더링에 실패했습니다.';
@@ -278,7 +305,7 @@ export function PdfViewer({
     } finally {
       renderingRef.current.delete(pageNum);
     }
-  }, [setPageText, zoom]);
+  }, [outputScale, setPageText, zoom]);
 
   useEffect(() => {
     if (pages.length === 0) return;

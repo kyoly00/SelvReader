@@ -1,6 +1,42 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import './QuickActionModal.css';
 
+type QuickActionIconName = 'explain' | 'highlight' | 'translate' | 'note' | 'ask';
+
+function QuickActionIcon({ name }: { name: QuickActionIconName }) {
+  const paths: Record<QuickActionIconName, React.ReactNode> = {
+    explain: <><circle cx="12" cy="12" r="9" /><path d="M9.7 9a2.5 2.5 0 0 1 4.8 1c0 2-2.5 2.1-2.5 4" /><path d="M12 17h.01" /></>,
+    highlight: <><path d="m14.5 4.5 5 5L9 20H4v-5z" /><path d="m12 7 5 5M3 21h18" /></>,
+    translate: <><path d="M4 5h10M9 3v2m-3 4c1.4 3.2 3.6 5.3 7 6.5M12 7c-1.2 4.2-3.7 7.3-7 9" /><path d="m15 19 3-7 3 7m-5-2h4" /></>,
+    note: <><path d="M5 3h11l3 3v15H5z" /><path d="M16 3v4h4M8 11h8M8 15h6" /></>,
+    ask: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" /><path d="M9.5 9a2.5 2.5 0 0 1 4.8 1c0 1.7-2.3 1.8-2.3 3.3M12 16h.01" /></>,
+  };
+  return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
+}
+
+function IconActionButton({
+  icon, label, shortcut, accent = false, onClick,
+}: {
+  icon: QuickActionIconName;
+  label: string;
+  shortcut?: string;
+  accent?: boolean;
+  onClick: () => void;
+}) {
+  const accessibleLabel = shortcut ? `${label} (${shortcut})` : label;
+  return (
+    <button
+      type="button"
+      className={`qa-icon-btn${accent ? ' qa-icon-btn-accent' : ''}`}
+      data-tooltip={accessibleLabel}
+      aria-label={accessibleLabel}
+      onClick={onClick}
+    >
+      <QuickActionIcon name={icon} />
+    </button>
+  );
+}
+
 export interface InlineTranslation {
   loading: boolean;
   text: string;
@@ -101,6 +137,8 @@ export function QuickActionModal({
 
   return (
     <div className={`quick-action-modal glass animate-fade-in-scale ${expanded ? 'expanded-popover' : ''}`} ref={ref}
+      role={expanded ? 'dialog' : 'toolbar'}
+      aria-label={expanded ? (translation ? '번역 결과' : '메모 작성') : '선택 영역 빠른 작업'}
       style={{
         left: position.left,
         top: position.top,
@@ -152,11 +190,11 @@ export function QuickActionModal({
         </div>
       ) : (
         <>
-          <button className="qa-btn" onClick={onExplain}>{isImage ? '이미지 설명' : '설명'}</button>
-          {!isImage && <button className="qa-btn" onClick={onHighlight}>하이라이트 <kbd>H</kbd></button>}
-          {!isImage && <button className="qa-btn" onClick={onTranslate}>번역 <kbd>T</kbd></button>}
-          {!isImage && <button className="qa-btn" onClick={() => setNoteEditorOpen(true)}>메모</button>}
-          <button className="qa-btn qa-btn-accent" onClick={onAiQuestion}>AI 질문 <kbd>Q</kbd></button>
+          <IconActionButton icon="explain" label={isImage ? '이미지 설명' : '설명'} onClick={onExplain} />
+          {!isImage && <IconActionButton icon="highlight" label="하이라이트" shortcut="H" onClick={onHighlight} />}
+          {!isImage && <IconActionButton icon="translate" label="번역" shortcut="T" onClick={onTranslate} />}
+          {!isImage && <IconActionButton icon="note" label="메모" onClick={() => setNoteEditorOpen(true)} />}
+          <IconActionButton icon="ask" label="AI 질문" shortcut="Q" accent onClick={onAiQuestion} />
         </>
       )}
     </div>

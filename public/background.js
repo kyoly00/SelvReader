@@ -3,6 +3,7 @@ const SETTINGS_KEY = 'selvreader-settings';
 const SESSION_KEY = 'selvreader-session-key';
 const WEB_DOCUMENT_PREFIX = 'selvreader-webdoc:';
 const READER_SESSION_PREFIX = 'selvreader-reader-session:';
+const SIDE_PANEL_CONTEXT_PREFIX = 'selvreader-sidepanel-context:';
 let contextMenuGeneration = 0;
 
 const DEFAULT_SETTINGS = {
@@ -14,6 +15,7 @@ const DEFAULT_SETTINGS = {
   rememberKey: false,
   enabled: true,
   autoOpenPdf: true,
+  sidePanelEnabled: false,
 };
 
 // service worker가 다시 깨어날 때에도 배지와 아이콘 메뉴를 저장된 상태와 맞춘다.
@@ -27,6 +29,17 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   void syncActionUi();
+});
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  if (command !== 'capture-region-to-side-chat' || typeof tab?.id !== 'number') return;
+  // onCommand is a Chrome-recognized user gesture, so open the panel before
+  // crossing an async boundary. The shortcut remains editable at
+  // chrome://extensions/shortcuts if the user has a local conflict.
+  void chrome.sidePanel.open({ tabId: tab.id }).catch((error) => console.debug('SelvReader side panel open:', error));
+  chrome.tabs.sendMessage(tab.id, { type: 'START_SIDE_CHAT_REGION_CAPTURE' }, () => {
+    void chrome.runtime.lastError;
+  });
 });
 
 function populateContextMenus(generation) {
@@ -153,15 +166,62 @@ async function handleMessage(message, sender) {
       return { settings: await getPublicSettings() };
     case 'GET_TOGGLE_SETTINGS': {
       const settings = await getSettings();
-      return { enabled: settings.enabled, autoOpenPdf: settings.autoOpenPdf };
+      return { enabled: settings.enabled, autoOpenPdf: settings.autoOpenPdf, sidePanelEnabled: settings.sidePanelEnabled };
     }
     case 'SET_TOGGLE_SETTINGS': {
       const next = {};
       if (typeof message.enabled === 'boolean') next.enabled = message.enabled;
       if (typeof message.autoOpenPdf === 'boolean') next.autoOpenPdf = message.autoOpenPdf;
+      if (typeof message.sidePanelEnabled === 'boolean') next.sidePanelEnabled = message.sidePanelEnabled;
       await updateToggleSettings(next);
       const settings = await getSettings();
-      return { enabled: settings.enabled, autoOpenPdf: settings.autoOpenPdf };
+      if (typeof message.sidePanelEnabled === 'boolean') await setSidePanelEnabled(settings.sidePanelEnabled);
+      return { enabled: settings.enabled, autoOpenPdf: settings.autoOpenPdf, sidePanelEnabled: settings.sidePanelEnabled };
+    }
+    case 'SET_SIDE_PANEL_CONTEXT': {
+      const tabId = sender.tab?.id;
+      if (typeof tabId !== 'number') return {};
+      const context = {
+        selection: String(message.selection || '').slice(0, 30000),
+        context: String(message.context || '').slice(0, 12000),
+        title: String(sender.tab?.title || '').slice(0, 300),
+        sourceUrl: String(sender.tab?.url || '').slice(0, 4000),
+        focus: message.focus === true,
+        imageDataUrl: String(message.imageDataUrl || '').slice(0, 12_000_000),
+      };
+      await chrome.storage.session.set({ [`${SIDE_PANEL_CONTEXT_PREFIX}${tabId}`]: context });
+      return {};
+    }
+    case 'OPEN_SIDE_PANEL_WITH_CONTEXT': {
+      const tabId = sender.tab?.id;
+      if (typeof tabId !== 'number') return {};
+      // Must execute before awaiting storage/options: Chrome only permits this
+      // call while handling the click gesture that originated in the content script.
+      void chrome.sidePanel.open({ tabId }).catch((error) => console.debug('SelvReader side panel open:', error));
+      const context = {
+        selection: String(message.selection || '').slice(0, 30000),
+        context: String(message.context || '').slice(0, 12000),
+        title: String(sender.tab?.title || '').slice(0, 300),
+        sourceUrl: String(sender.tab?.url || '').slice(0, 4000),
+        focus: true,
+        imageDataUrl: String(message.imageDataUrl || '').slice(0, 12_000_000),
+      };
+      await chrome.storage.session.set({ [`${SIDE_PANEL_CONTEXT_PREFIX}${tabId}`]: context });
+      return {};
+    }
+    case 'GET_SIDE_PANEL_CONTEXT': {
+      const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tabId = tabs[0]?.id;
+      if (typeof tabId !== 'number') return { sidePanelContext: null };
+      const key = `${SIDE_PANEL_CONTEXT_PREFIX}${tabId}`;
+      const stored = await chrome.storage.session.get(key);
+      return { sidePanelContext: stored[key] || null };
+    }
+    case 'CLEAR_SIDE_PANEL_CONTEXT': {
+      const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      const tabId = tabs[0]?.id;
+      if (typeof tabId === 'number') await chrome.storage.session.remove(`${SIDE_PANEL_CONTEXT_PREFIX}${tabId}`);
+      return {};
     }
     case 'OPEN_CURRENT_TAB_PDF': {
       const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -227,6 +287,13 @@ async function openOrReuseReaderTab(url, readerTabId) {
     }
   }
   return chrome.tabs.create({ url, active: true });
+}
+
+async function setSidePanelEnabled(enabled) {
+  // Opening a side panel is intentionally not done here. Runtime messages
+  // arrive after the user gesture has crossed into the service worker, which
+  // Chrome rejects for sidePanel.open(). The popup performs that direct call.
+  await chrome.sidePanel.setOptions({ path: 'sidepanel.html', enabled });
 }
 
 function openPdf(url, tabId) {

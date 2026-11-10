@@ -1,4 +1,5 @@
 const ROOT_ID = 'selvreader-selection-root';
+const REGION_CAPTURE_ROOT_ID = 'selvreader-region-capture-root';
 const SETTINGS_KEY = 'selvreader-settings';
 let selectedText = '';
 let selectedRange = null;
@@ -7,6 +8,13 @@ let activeCitationByUrl = null;
 let webToolsEnabled = false;
 
 initializeFeatureState();
+
+globalThis.chrome?.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {
+  if (message?.type !== 'START_SIDE_CHAT_REGION_CAPTURE') return false;
+  startSideChatRegionCapture();
+  sendResponse({ ok: true });
+  return false;
+});
 
 function initializeFeatureState() {
   const storage = globalThis.chrome?.storage;
@@ -76,18 +84,175 @@ function showSelectionToolbar() {
     <style>
       .bar { display:flex; gap:3px; padding:5px; border:1px solid rgba(255,255,255,.15); border-radius:10px;
         background:#191923; color:#f4f4f5; box-shadow:0 8px 30px rgba(0,0,0,.35); font:12px/1.3 system-ui,sans-serif; }
-      button { border:0; border-radius:7px; padding:7px 9px; color:inherit; background:transparent; cursor:pointer; }
-      button:hover { background:#303044; } .primary { color:#c4b5fd; }
+      button { position:relative; display:grid; place-items:center; width:36px; height:34px; border:0; border-radius:7px;
+        padding:0; color:inherit; background:transparent; cursor:pointer; }
+      button:hover, button:focus-visible { background:#303044; outline:none; }
+      button.primary { color:#c4b5fd; }
+      button svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      button::after { content:attr(data-tooltip); position:absolute; left:50%; bottom:calc(100% + 8px); z-index:2;
+        transform:translateX(-50%); width:max-content; max-width:150px; padding:5px 7px; border-radius:6px;
+        background:#111118; color:#fff; box-shadow:0 4px 14px rgba(0,0,0,.3); font:11px/1.3 system-ui,sans-serif;
+        pointer-events:none; opacity:0; visibility:hidden; transition:opacity .12s ease; }
+      button:hover::after, button:focus-visible::after { opacity:1; visibility:visible; }
     </style>
     <div class="bar">
-      <button data-action="explain">설명</button>
-      <button data-action="translate">번역</button>
-      <button data-action="ask">질문</button>
-      <button class="primary" data-action="read">리더로 가져오기</button>
+      <button data-action="explain" data-tooltip="설명" aria-label="설명"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.5 2.5 0 0 1 4.8 1c0 2-2.5 2.1-2.5 4"/><path d="M12 17h.01"/></svg></button>
+      <button data-action="translate" data-tooltip="번역" aria-label="번역"><svg viewBox="0 0 24 24"><path d="M4 5h10M9 3v2m-3 4c1.4 3.2 3.6 5.3 7 6.5M12 7c-1.2 4.2-3.7 7.3-7 9"/><path d="m15 19 3-7 3 7m-5-2h4"/></svg></button>
+      <button data-action="ask" data-tooltip="질문" aria-label="질문"><svg viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/><path d="M9.5 9a2.5 2.5 0 0 1 4.8 1c0 1.7-2.3 1.8-2.3 3.3M12 16h.01"/></svg></button>
+      <button class="primary" data-action="read" data-tooltip="리더로 가져오기" aria-label="리더로 가져오기"><svg viewBox="0 0 24 24"><path d="M4 5.5A3.5 3.5 0 0 1 7.5 2H11v17H7.5A3.5 3.5 0 0 0 4 22z"/><path d="M20 5.5A3.5 3.5 0 0 0 16.5 2H13v17h3.5A3.5 3.5 0 0 1 20 22z"/></svg></button>
     </div>`;
   shadow.addEventListener('mousedown', (event) => event.preventDefault());
+  // This action stays in the current tab. It only transfers the selection to
+  // the already-open Chrome side panel, unlike the reader actions below.
+  const sideChatButton = document.createElement('button');
+  sideChatButton.type = 'button';
+  sideChatButton.className = 'primary';
+  sideChatButton.dataset.action = 'sidechat';
+  sideChatButton.dataset.tooltip = '사이드 챗';
+  sideChatButton.setAttribute('aria-label', '사이드 챗');
+  sideChatButton.innerHTML = '<svg viewBox="0 0 24 24"><path d="M20 15a4 4 0 0 1-4 4H9l-5 3v-5a4 4 0 0 1-1-2.7V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4z"/><path d="M8 10h8M8 14h5"/></svg>';
+  shadow.querySelector('.bar')?.append(sideChatButton);
   shadow.addEventListener('click', handleToolbarClick);
   document.documentElement.appendChild(host);
+}
+
+function publishSidePanelContext(selection, focus = false, open = false) {
+  const runtime = globalThis.chrome?.runtime;
+  if (!runtime?.id || typeof runtime.sendMessage !== 'function') return;
+  try {
+    runtime.sendMessage({ type: open ? 'OPEN_SIDE_PANEL_WITH_CONTEXT' : 'SET_SIDE_PANEL_CONTEXT', selection, focus }, () => {
+      // A stale content script after an extension reload has no receiver.
+      // Reading lastError here prevents an unhandled promise/error banner.
+      void runtime.lastError;
+    });
+  } catch {
+    // Selection tools remain usable when the extension is being reloaded.
+  }
+}
+
+function startSideChatRegionCapture() {
+  document.getElementById(REGION_CAPTURE_ROOT_ID)?.remove();
+  clearSelectionToolbar();
+
+  const host = document.createElement('div');
+  host.id = REGION_CAPTURE_ROOT_ID;
+  Object.assign(host.style, {
+    position: 'fixed',
+    inset: '0',
+    zIndex: '2147483647',
+    cursor: 'crosshair',
+  });
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `<style>
+    :host{all:initial}.mask{position:fixed;inset:0;background:rgba(15,15,24,.28);cursor:crosshair;user-select:none}
+    .hint{position:fixed;top:16px;left:50%;transform:translateX(-50%);padding:9px 13px;border:1px solid rgba(255,255,255,.2);
+      border-radius:9px;background:#191923;color:#f5f3ff;box-shadow:0 8px 26px rgba(0,0,0,.35);font:12px/1.4 system-ui,sans-serif}
+    kbd{margin-left:5px;padding:2px 5px;border:1px solid #575468;border-radius:4px;background:#292837;color:#ddd8ed;font:10px ui-monospace,monospace}
+    .selection{position:fixed;display:none;border:2px solid #a78bfa;background:rgba(139,92,246,.12);box-shadow:0 0 0 9999px rgba(10,10,18,.42);pointer-events:none}
+  </style><div class="mask"><div class="hint">사이드 챗에 첨부할 영역을 드래그하세요 <kbd>Esc</kbd></div><div class="selection"></div></div>`;
+  const selectionBox = shadow.querySelector('.selection');
+  let start = null;
+
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown, true);
+    host.remove();
+  };
+  const onKeyDown = (event) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    cleanup();
+  };
+  const updateBox = (x, y) => {
+    if (!start || !selectionBox) return;
+    const left = Math.min(start.x, x);
+    const top = Math.min(start.y, y);
+    selectionBox.style.display = 'block';
+    selectionBox.style.left = `${left}px`;
+    selectionBox.style.top = `${top}px`;
+    selectionBox.style.width = `${Math.abs(x - start.x)}px`;
+    selectionBox.style.height = `${Math.abs(y - start.y)}px`;
+  };
+
+  host.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    start = { x: event.clientX, y: event.clientY };
+    host.setPointerCapture(event.pointerId);
+    updateBox(event.clientX, event.clientY);
+  });
+  host.addEventListener('pointermove', (event) => {
+    if (!start) return;
+    event.preventDefault();
+    updateBox(event.clientX, event.clientY);
+  });
+  host.addEventListener('pointerup', (event) => {
+    if (!start) return;
+    event.preventDefault();
+    const rect = {
+      left: Math.max(0, Math.min(start.x, event.clientX)),
+      top: Math.max(0, Math.min(start.y, event.clientY)),
+      width: Math.abs(event.clientX - start.x),
+      height: Math.abs(event.clientY - start.y),
+    };
+    cleanup();
+    if (rect.width < 12 || rect.height < 12) return;
+    void waitForCleanCaptureFrame()
+      .then(() => captureViewportRegion(rect))
+      .then((imageDataUrl) => sendSidePanelImage(imageDataUrl))
+      .catch((error) => showContentError(`영역 캡처 실패: ${error instanceof Error ? error.message : String(error)}`));
+  });
+  document.addEventListener('keydown', onKeyDown, true);
+  document.documentElement.appendChild(host);
+}
+
+function waitForCleanCaptureFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+async function captureViewportRegion(rect) {
+  const dataUrl = await new Promise((resolve, reject) => {
+    const runtime = globalThis.chrome?.runtime;
+    if (!runtime?.sendMessage) {
+      reject(new Error('extension runtime unavailable'));
+      return;
+    }
+    runtime.sendMessage({ type: 'CAPTURE_VISIBLE_TAB' }, (result) => {
+      const lastError = runtime.lastError;
+      if (lastError) reject(new Error(lastError.message));
+      else if (!result?.ok || !result.dataUrl) reject(new Error(result?.error || 'screen capture failed'));
+      else resolve(result.dataUrl);
+    });
+  });
+  const image = await new Promise((resolve, reject) => {
+    const loaded = new Image();
+    loaded.onload = () => resolve(loaded);
+    loaded.onerror = () => reject(new Error('captured image decode failed'));
+    loaded.src = dataUrl;
+  });
+  const scaleX = image.naturalWidth / Math.max(1, window.innerWidth);
+  const scaleY = image.naturalHeight / Math.max(1, window.innerHeight);
+  const sourceWidth = rect.width * scaleX;
+  const sourceHeight = rect.height * scaleY;
+  const outputScale = Math.min(1, 1800 / Math.max(sourceWidth, sourceHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(sourceWidth * outputScale));
+  canvas.height = Math.max(1, Math.round(sourceHeight * outputScale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('canvas unavailable');
+  context.drawImage(image, rect.left * scaleX, rect.top * scaleY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+  const png = canvas.toDataURL('image/png');
+  // storage.session has a finite per-extension quota. Photographic regions
+  // can make PNG unexpectedly large, so fall back to high-quality JPEG.
+  return png.length <= 7_000_000 ? png : canvas.toDataURL('image/jpeg', 0.92);
+}
+
+function sendSidePanelImage(imageDataUrl) {
+  const runtime = globalThis.chrome?.runtime;
+  if (!runtime?.sendMessage) throw new Error('extension runtime unavailable');
+  runtime.sendMessage({ type: 'SET_SIDE_PANEL_CONTEXT', selection: '', imageDataUrl, focus: true }, () => {
+    const lastError = runtime.lastError;
+    if (lastError) showContentError(`사이드 챗 첨부 실패: ${lastError.message}`);
+  });
 }
 
 async function handleToolbarClick(event) {
@@ -98,6 +263,14 @@ async function handleToolbarClick(event) {
   const button = event.target.closest('button');
   if (!button) return;
   const action = button.dataset.action;
+  if (action === 'sidechat') {
+    const selection = selectedText;
+    removeToolbar();
+    selectedText = '';
+    selectedRange = null;
+    publishSidePanelContext(selection, true, true);
+    return;
+  }
   const documentData = extractDocument();
   removeToolbar();
   // Mermaid output is sometimes rendered without recoverable source markup.

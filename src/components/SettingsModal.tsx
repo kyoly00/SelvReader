@@ -34,6 +34,7 @@ const defaultSettings: ExtensionSettings = {
   rememberKey: false,
   enabled: true,
   autoOpenPdf: true,
+  sidePanelEnabled: false,
   hasApiKey: false,
 };
 
@@ -220,5 +221,6 @@ function toStoredSettings(settings: ExtensionSettings): Omit<ExtensionSettings, 
     rememberKey: settings.rememberKey,
     enabled: settings.enabled,
     autoOpenPdf: settings.autoOpenPdf,
+    sidePanelEnabled: settings.sidePanelEnabled,
   };
 }

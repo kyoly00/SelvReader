@@ -8,6 +8,18 @@
     "default_title": "SelvReader 설정",
     "default_popup": "popup.html"
   },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "commands": {
+    "capture-region-to-side-chat": {
+      "suggested_key": {
+        "default": "Alt+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "화면 영역을 선택해 사이드 챗에 첨부"
+    }
+  },
   "background": {
     "service_worker": "background.js"
   },
@@ -17,6 +29,7 @@
   "permissions": [
     "contextMenus",
     "storage",
+    "sidePanel",
     "tabs",
     "unlimitedStorage",
     "webNavigation",
@@ -30,9 +43,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://chatgpt.com/*",
-        "https://chat.openai.com/*",
-        "https://gemini.google.com/*"
+        "<all_urls>"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"
