@@ -26,6 +26,26 @@
   overflow: hidden;
 }
 
+.quick-action-modal.translation-popover,
+.quick-action-modal.translation-popover.glass {
+  border-color: #dedee6;
+  background: rgba(255, 255, 255, 0.98);
+  color: #20202a;
+  box-shadow: 0 18px 55px rgba(20, 20, 35, .2), 0 3px 12px rgba(20, 20, 35, .1);
+}
+
+.translation-popover .qa-translation-header {
+  border-bottom-color: #ececf1;
+  color: #7c3aed;
+}
+
+.translation-popover .qa-close { color: #777784; }
+.translation-popover .qa-close:hover { background: #f1eefc; color: #5b21b6; }
+.translation-popover .qa-translation-status { color: #686875; }
+.translation-popover .qa-translation-text { color: #292933; }
+.translation-popover .qa-btn { color: #5b21b6; }
+.translation-popover .qa-btn:hover { background: #f1eefc; color: #5b21b6; }
+
 .qa-icon-btn {
   position: relative;
   display: grid;

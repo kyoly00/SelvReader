@@ -34,8 +34,9 @@ function setWebToolsEnabled(enabled) {
   if (!enabled) clearSelectionToolbar();
 }
 
-document.addEventListener('mouseup', () => {
+document.addEventListener('mouseup', (event) => {
   if (!webToolsEnabled) return;
+  if (getToolbarHost() && event.composedPath().includes(getToolbarHost())) return;
   setTimeout(showSelectionToolbar, 0);
 });
 
@@ -43,6 +44,7 @@ document.addEventListener('selectionchange', () => {
   setTimeout(() => {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.toString().trim().length < 2) {
+      if (getToolbarHost()?.dataset.persistent === 'true') return;
       clearSelectionToolbar();
     }
   }, 0);
@@ -271,6 +273,22 @@ async function handleToolbarClick(event) {
     publishSidePanelContext(selection, true, true);
     return;
   }
+  if (action === 'explain' || action === 'translate' || action === 'ask') {
+    const selection = selectedText;
+    const anchorRect = selectedRange?.getBoundingClientRect();
+    const documentData = extractDocument();
+    const context = documentData.blocks
+      .map((block) => block.text || '')
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 12000);
+    if (action === 'ask') {
+      showInlineQuestionPopover({ selection, context, anchorRect });
+    } else {
+      showInlineResultPopover({ action, selection, context, anchorRect });
+    }
+    return;
+  }
   const documentData = extractDocument();
   removeToolbar();
   // Mermaid output is sometimes rendered without recoverable source markup.
@@ -332,6 +350,216 @@ async function handleToolbarClick(event) {
     console.warn('SelvReader:', error);
     showContentError(message);
   }
+}
+
+function inlinePopoverStyles() {
+  return `
+    :host { all: initial; color-scheme: light; }
+    * { box-sizing: border-box; }
+    .popover { width:min(420px,calc(100vw - 24px)); overflow:hidden; border:1px solid #dedee6; border-radius:18px;
+      background:#fff; color:#20202a; box-shadow:0 18px 55px rgba(20,20,35,.2),0 3px 12px rgba(20,20,35,.1);
+      font:13px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    .header { display:flex; align-items:center; justify-content:space-between; min-height:42px; padding:8px 10px 7px 14px;
+      border-bottom:1px solid #ececf1; }
+    .header strong { color:#7c3aed; font-size:13px; font-weight:700; }
+    .close { display:grid; place-items:center; width:28px; height:28px; padding:0; border:0; border-radius:50%;
+      background:transparent; color:#777784; font:20px/1 system-ui,sans-serif; cursor:pointer; }
+    .close:hover,.close:focus-visible { background:#f1eefc; color:#5b21b6; outline:none; }
+    .selection { position:relative; margin:12px 14px 0; padding:9px 32px 9px 11px; overflow:hidden; border-radius:9px;
+      background:#f1f1f4; color:#777780; font-size:12px; line-height:1.45; text-overflow:ellipsis; white-space:nowrap; }
+    .selection button { position:absolute; top:50%; right:7px; display:grid; place-items:center; width:20px; height:20px;
+      padding:0; transform:translateY(-50%); border:0; border-radius:50%; background:#8b8b95; color:#fff;
+      font:14px/1 system-ui,sans-serif; cursor:pointer; }
+    .body { max-height:min(330px,50vh); padding:14px; overflow:auto; color:#292933; font-size:13px; line-height:1.68;
+      overflow-wrap:anywhere; white-space:pre-wrap; }
+    .status { display:flex; align-items:center; gap:9px; min-height:72px; color:#686875; }
+    .spinner { width:16px; height:16px; flex:0 0 auto; border:2px solid #ddd6fe; border-top-color:#7c3aed;
+      border-radius:50%; animation:spin .7s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .error { color:#b42318; }
+    .actions { display:flex; justify-content:flex-end; padding:0 10px 10px; }
+    .text-button { padding:7px 10px; border:0; border-radius:8px; background:transparent; color:#5b21b6;
+      font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
+    .text-button:hover,.text-button:focus-visible { background:#f1eefc; outline:none; }
+    .answer { margin:12px 14px 0; max-height:min(250px,35vh); padding:11px 12px; overflow:auto; border:1px solid #e7e4f2;
+      border-radius:10px; background:#faf9ff; color:#292933; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .answer.error { border-color:#f0c8c4; background:#fff8f7; color:#b42318; }
+    .composer { display:grid; grid-template-columns:1fr 36px; align-items:end; gap:8px; padding:12px 14px 14px; }
+    textarea { width:100%; min-height:42px; max-height:130px; padding:10px 11px; resize:vertical; border:0; border-radius:10px;
+      outline:none; background:#fff; color:#292933; box-shadow:inset 0 0 0 1px #d9d9e1; font:13px/1.5 system-ui,sans-serif; }
+    textarea:focus { box-shadow:inset 0 0 0 1.5px #8b5cf6,0 0 0 3px rgba(139,92,246,.12); }
+    textarea::placeholder { color:#9999a2; }
+    .send { display:grid; place-items:center; width:36px; height:36px; margin-bottom:3px; padding:0; border:0; border-radius:50%;
+      background:#7c3aed; color:#fff; cursor:pointer; }
+    .send:disabled { background:#e1e1e7; color:#aaaab3; cursor:default; }
+    .send:not(:disabled):hover,.send:not(:disabled):focus-visible { background:#6d28d9; outline:none; }
+    .send svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  `;
+}
+
+function createInlinePopover(anchorRect) {
+  removeToolbar();
+  const host = document.createElement('div');
+  host.id = ROOT_ID;
+  host.dataset.persistent = 'true';
+  Object.assign(host.style, {
+    position: 'fixed',
+    zIndex: '2147483647',
+    visibility: 'hidden',
+  });
+  const shadow = host.attachShadow({ mode: 'open' });
+  document.documentElement.appendChild(host);
+
+  const place = () => {
+    const rect = host.getBoundingClientRect();
+    const margin = 12;
+    const gap = 10;
+    const anchorLeft = anchorRect?.left ?? window.innerWidth / 2;
+    const anchorBottom = anchorRect?.bottom ?? 80;
+    const anchorTop = anchorRect?.top ?? anchorBottom;
+    const left = Math.max(margin, Math.min(anchorLeft, window.innerWidth - rect.width - margin));
+    const below = anchorBottom + gap;
+    const top = below + rect.height <= window.innerHeight - margin
+      ? below
+      : Math.max(margin, anchorTop - rect.height - gap);
+    host.style.left = `${left}px`;
+    host.style.top = `${top}px`;
+    host.style.visibility = 'visible';
+  };
+  const observer = new ResizeObserver(place);
+  observer.observe(host);
+  window.addEventListener('resize', place);
+  requestAnimationFrame(place);
+
+  host.__selvreaderCleanup = () => {
+    observer.disconnect();
+    window.removeEventListener('resize', place);
+  };
+  const close = () => {
+    removeToolbar();
+    selectedText = '';
+    selectedRange = null;
+    window.getSelection()?.removeAllRanges();
+  };
+  return { host, shadow, close };
+}
+
+function showInlineResultPopover({ action, selection, context, anchorRect }) {
+  const { shadow, close } = createInlinePopover(anchorRect);
+  const title = action === 'translate' ? '번역' : '설명';
+  shadow.innerHTML = `<style>${inlinePopoverStyles()}</style>
+    <section class="popover" role="dialog" aria-label="${title}">
+      <div class="header"><strong>${title}</strong><button class="close" type="button" aria-label="닫기">×</button></div>
+      <div class="body status"><span class="spinner"></span><span>${title} 중…</span></div>
+    </section>`;
+  shadow.querySelector('.close')?.addEventListener('click', close);
+  sendInlineAIRequest({ action, selection, context }).then((result) => {
+    const body = shadow.querySelector('.body');
+    if (!body) return;
+    body.className = 'body';
+    body.textContent = result.text || '응답이 비어 있습니다.';
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'text-button';
+    copy.textContent = '복사';
+    copy.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(result.text || '');
+      copy.textContent = '복사됨';
+      window.setTimeout(() => { copy.textContent = '복사'; }, 1200);
+    });
+    actions.append(copy);
+    shadow.querySelector('.popover')?.append(actions);
+  }).catch((error) => {
+    const body = shadow.querySelector('.body');
+    if (!body) return;
+    body.className = 'body error';
+    body.textContent = error instanceof Error ? error.message : String(error);
+  });
+}
+
+function showInlineQuestionPopover({ selection, context, anchorRect }) {
+  const { shadow, close } = createInlinePopover(anchorRect);
+  shadow.innerHTML = `<style>${inlinePopoverStyles()}</style>
+    <section class="popover" role="dialog" aria-label="선택한 텍스트로 질문하기">
+      <div class="header"><strong>질문</strong><button class="close" type="button" aria-label="닫기">×</button></div>
+      <div class="selection"><span></span><button type="button" aria-label="선택문 제거">×</button></div>
+      <div class="answer" hidden></div>
+      <div class="composer">
+        <textarea rows="1" placeholder="선택한 텍스트로 질문하기…" aria-label="질문 입력"></textarea>
+        <button class="send" type="button" disabled aria-label="질문 보내기"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      </div>
+    </section>`;
+  const quote = shadow.querySelector('.selection');
+  const quoteText = shadow.querySelector('.selection span');
+  const removeQuote = shadow.querySelector('.selection button');
+  const textarea = shadow.querySelector('textarea');
+  const send = shadow.querySelector('.send');
+  const answer = shadow.querySelector('.answer');
+  let currentSelection = selection;
+  quoteText.textContent = selection;
+  shadow.querySelector('.close')?.addEventListener('click', close);
+  removeQuote?.addEventListener('click', () => {
+    currentSelection = '';
+    quote.hidden = true;
+    textarea.placeholder = '현재 페이지에 대해 질문하기…';
+    textarea.focus();
+  });
+  const updateSend = () => { send.disabled = !textarea.value.trim() || send.dataset.loading === 'true'; };
+  textarea.addEventListener('input', updateSend);
+  const submit = async () => {
+    const question = textarea.value.trim();
+    if (!question || send.dataset.loading === 'true') return;
+    send.dataset.loading = 'true';
+    updateSend();
+    answer.hidden = false;
+    answer.className = 'answer status';
+    answer.innerHTML = '<span class="spinner"></span><span>답변 생성 중…</span>';
+    try {
+      const result = await sendInlineAIRequest({ action: 'ask', selection: currentSelection, context, question });
+      answer.className = 'answer';
+      answer.textContent = result.text || '응답이 비어 있습니다.';
+      textarea.value = '';
+    } catch (error) {
+      answer.className = 'answer error';
+      answer.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      send.dataset.loading = 'false';
+      updateSend();
+      textarea.focus();
+    }
+  };
+  send.addEventListener('click', submit);
+  textarea.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void submit();
+    }
+  });
+  requestAnimationFrame(() => textarea.focus());
+}
+
+function sendInlineAIRequest(request) {
+  return new Promise((resolve, reject) => {
+    const runtime = globalThis.chrome?.runtime;
+    if (!runtime?.id || typeof runtime.sendMessage !== 'function') {
+      reject(new Error('SelvReader가 업데이트되었습니다. 이 탭을 새로고침한 뒤 다시 시도하세요.'));
+      return;
+    }
+    runtime.sendMessage({ type: 'AI_REQUEST', request }, (response) => {
+      const lastError = runtime.lastError;
+      if (lastError) {
+        reject(new Error(lastError.message || 'AI 요청에 실패했습니다.'));
+        return;
+      }
+      if (!response?.ok || !response.result) {
+        reject(new Error(response?.error || 'AI 응답이 비어 있습니다.'));
+        return;
+      }
+      resolve(response.result);
+    });
+  });
 }
 
 function diagramCaptureTarget() {
@@ -1198,7 +1426,9 @@ function getToolbarHost() {
 }
 
 function removeToolbar() {
-  getToolbarHost()?.remove();
+  const host = getToolbarHost();
+  host?.__selvreaderCleanup?.();
+  host?.remove();
 }
 
 function clearSelectionToolbar() {

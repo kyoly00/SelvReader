@@ -136,7 +136,7 @@ export function QuickActionModal({
   }, [anchorElement, anchorX, anchorY, expanded, x, y]);
 
   return (
-    <div className={`quick-action-modal glass animate-fade-in-scale ${expanded ? 'expanded-popover' : ''}`} ref={ref}
+    <div className={`quick-action-modal glass animate-fade-in-scale ${expanded ? 'expanded-popover' : ''}${translation ? ' translation-popover' : ''}`} ref={ref}
       role={expanded ? 'dialog' : 'toolbar'}
       aria-label={expanded ? (translation ? '번역 결과' : '메모 작성') : '선택 영역 빠른 작업'}
       style={{
