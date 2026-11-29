@@ -58,6 +58,15 @@ interface PageInfo {
   height: number;
 }
 
+interface PdfLinkAnnotation {
+  id: string;
+  rect: NormalizedRect;
+  url?: string;
+  destination?: unknown;
+  action?: string;
+  title?: string;
+}
+
 // Higher values make a Retina canvas sharper but grow memory quadratically.
 // Three physical pixels per CSS pixel keeps 2x/3x panels crisp without making
 // a large, zoomed PDF page impractically expensive to render.
@@ -105,6 +114,7 @@ export function PdfViewer({
   const observerRef = useRef<IntersectionObserver | null>(null);
   const renderingRef = useRef<Set<number>>(new Set());
   const renderedZoomRef = useRef<Map<number, string>>(new Map());
+  const loadedLinkPagesRef = useRef<Set<number>>(new Set());
   const regionDragRef = useRef<RegionDrag | null>(null);
   const previousZoomRef = useRef(zoom);
   const zoomAnchorRef = useRef<{ x: number; y: number } | null>(null);
@@ -114,6 +124,7 @@ export function PdfViewer({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [renderError, setRenderError] = useState('');
+  const [pageLinks, setPageLinks] = useState<Record<number, PdfLinkAnnotation[]>>({});
   const [regionDrag, setRegionDrag] = useState<RegionDrag | null>(null);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const [outputScale, setOutputScale] = useState(getOutputScale);
@@ -195,6 +206,7 @@ export function PdfViewer({
     const renderedZoom = renderedZoomRef.current;
     const rendering = renderingRef.current;
     clearPageTexts();
+    loadedLinkPagesRef.current.clear();
     let active = true;
     const loadTask = pdfjsLib.getDocument({ data: currentPdf.data.slice(0), isEvalSupported: false });
 
@@ -279,6 +291,18 @@ export function PdfViewer({
       }
 
       await page.render({ canvas, canvasContext: context, viewport: outputViewport }).promise;
+      if (!loadedLinkPagesRef.current.has(pageNum)) {
+        loadedLinkPagesRef.current.add(pageNum);
+        try {
+          const annotations = await page.getAnnotations({ intent: 'display' });
+          const links = extractLinkAnnotations(annotations, page.getViewport({ scale: 1 }));
+          setPageLinks((current) => ({ ...current, [pageNum]: links }));
+        } catch (reason) {
+          // A malformed annotation must not prevent the page itself from rendering.
+          loadedLinkPagesRef.current.delete(pageNum);
+          console.warn(`페이지 ${pageNum} 링크를 불러오지 못했습니다.`, reason);
+        }
+      }
       const textLayerElement = wrapper?.querySelector('.textLayer') as HTMLDivElement | null;
       if (textLayerElement) {
         textLayerElement.replaceChildren();
@@ -365,6 +389,25 @@ export function PdfViewer({
       console.error('PDF 목차 이동 실패', reason);
     }
   }, [scrollToPage]);
+
+  const runNamedLinkAction = useCallback((action: string, sourcePage: number) => {
+    switch (action) {
+      case 'NextPage':
+        scrollToPage(Math.min(pages.length, sourcePage + 1));
+        break;
+      case 'PrevPage':
+        scrollToPage(Math.max(1, sourcePage - 1));
+        break;
+      case 'FirstPage':
+        scrollToPage(1);
+        break;
+      case 'LastPage':
+        scrollToPage(pages.length);
+        break;
+      default:
+        console.warn(`지원하지 않는 PDF 링크 동작입니다: ${action}`);
+    }
+  }, [pages.length, scrollToPage]);
 
   useEffect(() => {
     const target = window as unknown as { __selvreaderPdfNavigate?: (dest: unknown) => void };
@@ -485,6 +528,7 @@ export function PdfViewer({
   const handleRegionPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('.pdf-link-annotation')) return;
     const startsOnText = Boolean(target?.closest('.textLayer span[role="presentation"]'));
     if (!regionSelectMode && !event.shiftKey && startsOnText) return;
     const pageElement = (event.target as Element).closest<HTMLElement>('.page-wrapper');
@@ -575,6 +619,36 @@ export function PdfViewer({
               else canvasRefs.current.delete(page.pageNum);
             }} className="page-canvas" />
             <div className="textLayer" />
+            <div className="pdf-link-layer">
+              {(pageLinks[page.pageNum] || []).map((link) => {
+                const style = {
+                  left: `${link.rect.x * 100}%`,
+                  top: `${link.rect.y * 100}%`,
+                  width: `${link.rect.width * 100}%`,
+                  height: `${link.rect.height * 100}%`,
+                };
+                if (link.url) {
+                  return (
+                    <a key={link.id} className="pdf-link-annotation" style={style}
+                      href={link.url} target="_blank" rel="noopener noreferrer"
+                      title={link.title || link.url} aria-label={link.title || `링크 열기: ${link.url}`}
+                      onPointerDown={(event) => event.stopPropagation()} />
+                  );
+                }
+                return (
+                  <a key={link.id} className="pdf-link-annotation pdf-internal-link" style={style}
+                    href={`#pdf-page-${page.pageNum}`} title={link.title || 'PDF 안에서 이동'}
+                    aria-label={link.title || 'PDF 안에서 이동'}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (link.destination !== undefined) void navigateToDestination(link.destination);
+                      else if (link.action) runNamedLinkAction(link.action, page.pageNum);
+                    }} />
+                );
+              })}
+            </div>
             <div className="highlight-layer" aria-hidden="true">
               {highlights.filter((highlight) => highlight.page === page.pageNum).flatMap((highlight) => (
                 (highlight.rects || []).map((rect, index) => (
@@ -640,6 +714,57 @@ function regionStyle(drag: RegionDrag) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function extractLinkAnnotations(
+  annotations: unknown[],
+  viewport: pdfjsLib.PageViewport,
+): PdfLinkAnnotation[] {
+  const links: PdfLinkAnnotation[] = [];
+  for (const [index, value] of annotations.entries()) {
+    if (!value || typeof value !== 'object') continue;
+    const annotation = value as Record<string, unknown>;
+    if (annotation.annotationType !== pdfjsLib.AnnotationType.LINK && annotation.subtype !== 'Link') continue;
+    if (!Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
+      !annotation.rect.every((coordinate) => typeof coordinate === 'number')) continue;
+
+    const converted = viewport.convertToViewportRectangle(annotation.rect as number[]);
+    const left = Math.min(converted[0], converted[2]);
+    const top = Math.min(converted[1], converted[3]);
+    const width = Math.abs(converted[2] - converted[0]);
+    const height = Math.abs(converted[3] - converted[1]);
+    if (width <= 0 || height <= 0) continue;
+
+    const url = safeExternalPdfUrl(annotation.url);
+    const destination = annotation.dest;
+    const action = typeof annotation.action === 'string' ? annotation.action : undefined;
+    if (!url && destination === undefined && !action) continue;
+    const title = typeof annotation.overlaidText === 'string' ? annotation.overlaidText : undefined;
+    links.push({
+      id: typeof annotation.id === 'string' ? annotation.id : `pdf-link-${index}`,
+      rect: {
+        x: clamp(left / viewport.width, 0, 1),
+        y: clamp(top / viewport.height, 0, 1),
+        width: clamp(width / viewport.width, 0, 1),
+        height: clamp(height / viewport.height, 0, 1),
+      },
+      url,
+      destination,
+      action,
+      title,
+    });
+  }
+  return links;
+}
+
+function safeExternalPdfUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const parsed = new URL(value);
+    return ['http:', 'https:', 'ftp:', 'mailto:', 'tel:'].includes(parsed.protocol) ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function extractPageTexts(
