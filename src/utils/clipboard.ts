@@ -1,5 +1,7 @@
 import DOMPurify from 'dompurify';
 import type { DocumentBlock, DocumentCitation, DocumentDiagnostic, WebDocument } from './extension';
+import { parseChatGptExporter } from './chatGptExporter';
+import { sanitizeVisualMarkup, VISUAL_LAYOUT_SELECTOR } from './visualMarkup';
 
 const BLOCK_SELECTOR = 'h1,h2,h3,h4,h5,h6,p,pre,blockquote,ul,ol,table,hr,figure,img,[data-code-block="true"],[data-markdown-copy="code-block"]';
 
@@ -7,12 +9,14 @@ export async function documentFromClipboard(data: DataTransfer): Promise<WebDocu
   const html = data.getData('text/html');
   const suppliedMarkdown = data.getData('text/markdown');
   const plain = data.getData('text/plain');
+  const exporterDocument = parseChatGptExporter(plain);
+  if (exporterDocument) return exporterDocument;
   const diagnostics: DocumentDiagnostic[] = [];
   const blocks: DocumentBlock[] = [];
   let citations: DocumentCitation[] = [];
   const selvReaderRoundTrip = /data-selvreader-document(?:=|\s|>)/i.test(html);
 
-  if (html && !selvReaderRoundTrip) {
+  if (html && (!selvReaderRoundTrip || html.includes('data-selvreader-visual'))) {
     const unsafe = /<(script|iframe|object|embed|form|input|button)\b|\son\w+\s*=/i.test(html);
     const sanitized = DOMPurify.sanitize(html, {
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea'],
@@ -74,6 +78,21 @@ function blocksFromHtml(html: string, diagnostics: DocumentDiagnostic[]): Docume
   const usable = roots.length ? roots : [...parsed.body.children];
   const blocks: DocumentBlock[] = [];
   for (const element of usable) {
+    const mermaid = element.getAttribute('data-mermaid-source');
+    if (mermaid?.trim()) {
+      const fence = mermaid.includes('```') ? '````' : '```';
+      blocks.push(makeBlock('diagram', mermaid, `${fence}mermaid\n${mermaid}\n${fence}`));
+      continue;
+    }
+    if (isVisualRoot(element)) {
+      const markup = element.hasAttribute('data-selvreader-visual') ? element.innerHTML : element.outerHTML;
+      const visual = markup.length <= 200000 ? sanitizeVisualMarkup(markup) : '';
+      if (visual) {
+        blocks.push({ id: crypto.randomUUID(), order: blocks.length, kind: 'html',
+          text: element.textContent?.trim().slice(0, 100000) || '시각 콘텐츠', html: visual });
+        continue;
+      }
+    }
     const markdown = elementToMarkdown(element).trim();
     const text = (element.textContent || element.getAttribute('alt') || '').trim();
     if (!markdown) continue;
@@ -98,10 +117,15 @@ function blocksFromHtml(html: string, diagnostics: DocumentDiagnostic[]): Docume
 function collectBlockRoots(container: Element): Element[] {
   const result: Element[] = [];
   for (const child of container.children) {
-    if (child.matches(BLOCK_SELECTOR)) result.push(child);
+    if (isVisualRoot(child) || child.matches(`${BLOCK_SELECTOR},[data-mermaid-source]`)) result.push(child);
     else result.push(...collectBlockRoots(child));
   }
   return result;
+}
+
+function isVisualRoot(element: Element) {
+  return element.matches(`svg,[data-selvreader-visual],${VISUAL_LAYOUT_SELECTOR}`)
+    || element.matches('figure,p') && Boolean(element.querySelector(`svg,${VISUAL_LAYOUT_SELECTOR}`));
 }
 
 function elementToMarkdown(element: Element, depth = 0): string {

@@ -1,0 +1,30 @@
+.rich-html-block {
+  max-width: 100%;
+  margin: 16px 0;
+  padding: 12px;
+  overflow: auto;
+  isolation: isolate;
+  border: 1px solid var(--border-subtle, #dbe2ea);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg-secondary, #fff);
+}
+
+.rich-html-block > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+
+.rich-html-block :is(img, canvas) { max-width: 100%; }
+.rich-html-block table { margin: 0; }
+.rich-html-block [data-d-component="box"] { display: flex; flex-direction: column; }
+.rich-html-block [data-d-component="row"] { display: flex; flex-direction: row; }
+.rich-html-block [data-d-component="grid"] { display: grid; }
+.rich-html-block [data-d-component="grid-item"] { min-width: 0; }
+
+.rich-html-block :is(p, ul, ol, h1, h2, h3, h4, h5, h6) { margin: 0; }
+
+@media print {
+  .rich-html-block { overflow: visible; print-color-adjust: exact; }
+}

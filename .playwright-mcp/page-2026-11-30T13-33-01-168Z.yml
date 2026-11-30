@@ -1,0 +1,25 @@
+- generic [ref=e3]:
+  - generic [ref=e4]:
+    - strong [ref=e6]: SelvReader
+    - generic [ref=e7]:
+      - button "☀" [ref=e8] [cursor=pointer]
+      - button "⚙" [ref=e9] [cursor=pointer]
+  - generic [ref=e11]:
+    - generic [ref=e12]:
+      - heading "SelvReader READ · QUESTION · REMEMBER" [level=1] [ref=e13]:
+        - generic [ref=e14]: SelvReader
+        - generic [ref=e15]: READ · QUESTION · REMEMBER
+      - button "API 설정" [ref=e16] [cursor=pointer]
+    - generic [ref=e17]:
+      - generic [ref=e18] [cursor=pointer]:
+        - generic [ref=e19]: PDF
+        - paragraph [ref=e20]: PDF 또는 ChatGPT Exporter JSON을 여세요.
+        - paragraph [ref=e21]: 파일을 끌어놓거나 클릭해 선택하세요.
+      - generic [ref=e22]:
+        - textbox "https://arxiv.org/pdf/..." [ref=e23]
+        - button "열기" [disabled] [ref=e24] [cursor=pointer]
+      - generic [ref=e25]:
+        - generic [ref=e26]: AI 답변 붙여넣기
+        - textbox "AI 답변 붙여넣기" [ref=e27]:
+          - /placeholder: ChatGPT·Gemini에서 복사한 답변을 여기에 붙여넣으세요.
+        - generic [ref=e28]: HTML, Markdown, 표, 코드, 수식, Mermaid, 링크와 이미지를 함께 분석합니다.

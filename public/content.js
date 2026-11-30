@@ -1,6 +1,22 @@
 const ROOT_ID = 'selvreader-selection-root';
 const REGION_CAPTURE_ROOT_ID = 'selvreader-region-capture-root';
 const SETTINGS_KEY = 'selvreader-settings';
+const VISUAL_LAYOUT = '[data-d-component="box"],[data-d-component="grid"],[data-d-component="grid-item"],[data-d-component="row"],span[class*="Box-"]';
+const VISUAL_CONNECTOR = /^[\s→←↑↓↔↕⇅⇵⇄⇆⇌]*$/;
+const VISUAL_STYLES = [
+  'display', 'align-content', 'align-items', 'align-self', 'justify-content', 'justify-items', 'justify-self',
+  'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis', 'order',
+  'grid-auto-flow', 'grid-auto-columns', 'grid-auto-rows', 'grid-column', 'grid-row',
+  'grid-template-columns', 'grid-template-rows', 'grid-template-areas', 'gap',
+  'margin', 'padding', 'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-radius', 'box-shadow', 'box-sizing', 'background-color', 'background-image',
+  'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
+  'color', 'text-align', 'text-decoration', 'white-space', 'overflow-wrap', 'vertical-align', 'opacity',
+];
+const SVG_VISUAL_STYLES = [
+  'fill', 'fill-opacity', 'fill-rule', 'stroke', 'stroke-width', 'stroke-opacity', 'stroke-linecap',
+  'stroke-linejoin', 'stroke-dasharray', 'stop-color', 'stop-opacity', 'text-anchor', 'dominant-baseline',
+];
 let selectedText = '';
 let selectedRange = null;
 let activeCitationMap = null;
@@ -291,24 +307,6 @@ async function handleToolbarClick(event) {
   }
   const documentData = extractDocument();
   removeToolbar();
-  // Mermaid output is sometimes rendered without recoverable source markup.
-  // Capture only the selected rendered Mermaid as a temporary PNG; regular
-  // Markdown and box/HTML blocks continue through the normal extractor.
-  try {
-    const diagramImage = '';
-    if (diagramImage) {
-      documentData.blocks.push({
-        id: crypto.randomUUID(),
-        order: documentData.blocks.length,
-        kind: 'image',
-        text: '화면에서 캡처한 다이어그램',
-        markdown: `![화면에서 캡처한 다이어그램](${diagramImage})`,
-      });
-      documentData.diagnostics.push({ level: 'info', code: 'diagram-screenshot-fallback', message: '렌더링된 다이어그램을 화면 캡처 이미지로 보존했습니다.' });
-    }
-  } catch (error) {
-    console.warn('SelvReader diagram capture:', error);
-  }
   selectedText = '';
   selectedRange = null;
   try {
@@ -562,60 +560,6 @@ function sendInlineAIRequest(request) {
   });
 }
 
-function diagramCaptureTarget() {
-  const element = selectedElement();
-  const candidates = [
-    element.closest?.('[data-testid*="mermaid"], [data-mermaid], .mermaid, .mermaid-chart'),
-    element.closest?.('svg,canvas'),
-  ].filter((candidate) => candidate instanceof Element);
-  return candidates.find((candidate) => {
-    const rect = candidate.getBoundingClientRect();
-    return rect.width >= 40 && rect.height >= 30 && isRenderedMermaid(candidate);
-  }) || null;
-}
-
-async function captureSelectedDiagramImage() {
-  const target = diagramCaptureTarget();
-  if (!target) return '';
-  const rect = target.getBoundingClientRect();
-  const padding = 6;
-  const left = Math.max(0, rect.left - padding);
-  const top = Math.max(0, rect.top - padding);
-  const right = Math.min(window.innerWidth, rect.right + padding);
-  const bottom = Math.min(window.innerHeight, rect.bottom + padding);
-  if (right <= left || bottom <= top) return '';
-
-  const response = await new Promise((resolve, reject) => {
-    const runtime = globalThis.chrome?.runtime;
-    if (!runtime?.sendMessage) {
-      reject(new Error('extension runtime unavailable'));
-      return;
-    }
-    runtime.sendMessage({ type: 'CAPTURE_VISIBLE_TAB' }, (result) => {
-      const lastError = runtime.lastError;
-      if (lastError) reject(new Error(lastError.message));
-      else if (!result?.ok || !result.dataUrl) reject(new Error(result?.error || 'screen capture failed'));
-      else resolve(result.dataUrl);
-    });
-  });
-
-  const image = await new Promise((resolve, reject) => {
-    const loaded = new Image();
-    loaded.onload = () => resolve(loaded);
-    loaded.onerror = () => reject(new Error('captured image decode failed'));
-    loaded.src = response;
-  });
-  const scaleX = image.naturalWidth / Math.max(1, window.innerWidth);
-  const scaleY = image.naturalHeight / Math.max(1, window.innerHeight);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round((right - left) * scaleX));
-  canvas.height = Math.max(1, Math.round((bottom - top) * scaleY));
-  const context = canvas.getContext('2d');
-  if (!context) return '';
-  context.drawImage(image, left * scaleX, top * scaleY, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/png');
-}
-
 function showContentError(message) {
   document.getElementById('selvreader-error-toast')?.remove();
   const toast = document.createElement('div');
@@ -646,8 +590,8 @@ function extractDocument() {
   const { citations, elementMap, urlMap } = extractCitations(root, source);
   activeCitationMap = elementMap;
   activeCitationByUrl = urlMap;
-  const snapshot = createAnswerSnapshot(root, diagnostics);
-  const blocks = extractBlocks(snapshot, diagnostics);
+  const { snapshot, originals } = createAnswerSnapshot(root, diagnostics);
+  const blocks = extractBlocks(snapshot, diagnostics, originals);
   activeCitationMap = null;
   activeCitationByUrl = null;
   if (blocks.length === 0) {
@@ -884,9 +828,15 @@ function answerRootScore(candidate, gemini) {
 
 function createAnswerSnapshot(root, diagnostics) {
   const snapshot = root.cloneNode(true);
+  const sourceNodes = [root, ...root.querySelectorAll('*')];
+  const originals = new WeakMap([snapshot, ...snapshot.querySelectorAll('*')]
+    .map((clone, index) => [clone, sourceNodes[index]]));
   snapshot.querySelectorAll('script,style,iframe,object,embed,form,input,textarea,select,dialog,[data-radix-popper-content-wrapper]').forEach((element) => element.remove());
-  snapshot.querySelectorAll('[hidden],[aria-hidden="true"]').forEach((element) => {
-    if (!element.closest('svg,math')) element.remove();
+  snapshot.querySelectorAll('[hidden]').forEach((element) => element.remove());
+  snapshot.querySelectorAll('[aria-hidden="true"]').forEach((element) => {
+    const text = element.textContent?.trim();
+    const connector = text && VISUAL_CONNECTOR.test(text) && element.parentElement?.querySelector(VISUAL_LAYOUT);
+    if (!connector && !element.closest(`svg,math,${VISUAL_LAYOUT}`) && !element.querySelector('svg,canvas')) element.remove();
   });
   snapshot.querySelectorAll('button').forEach((button) => {
     if (!isCitationLike(button)) button.remove();
@@ -900,7 +850,7 @@ function createAnswerSnapshot(root, diagnostics) {
   if (!snapshot.textContent?.trim() && !snapshot.querySelector('img,svg,table,pre')) {
     diagnostics.push({ level: 'warning', code: 'empty-answer-snapshot', message: '답변 스냅샷에 읽을 수 있는 콘텐츠가 없습니다.' });
   }
-  return snapshot;
+  return { snapshot, originals };
 }
 
 function isCitationLike(element) {
@@ -909,12 +859,12 @@ function isCitationLike(element) {
     || /^\[?\d+\]?$/.test(element.textContent?.trim() || '');
 }
 
-function extractBlocks(root, diagnostics) {
+function extractBlocks(root, diagnostics, originals) {
   const blocks = [];
   const visit = (element) => {
     if (!(element instanceof Element) || isIgnoredElement(element)) return;
     if (isBlockElement(element) || isRichVisualElement(element) || isLooseTextContainer(element)) {
-      const block = elementToDocumentBlock(element, diagnostics, blocks.length);
+      const block = elementToDocumentBlock(element, diagnostics, blocks.length, originals);
       if (block) blocks.push(block);
       return;
     }
@@ -949,6 +899,7 @@ function isRichVisualElement(element) {
   if (isRenderedMermaid(element)) return true;
   if (isStructuredDiagramContainer(element)) return true;
   if (element.matches('svg,canvas')) return true;
+  if (element.matches('figure,p') && element.querySelector(`svg,canvas,${VISUAL_LAYOUT}`)) return true;
   return element.matches('div,section')
     && element.children.length > 0
     && !element.querySelector('p,pre,table,ul,ol,h1,h2,h3,h4,h5,h6')
@@ -956,33 +907,35 @@ function isRichVisualElement(element) {
 }
 
 function isStructuredDiagramContainer(element) {
-  const component = element.getAttribute?.('data-d-component');
-  if (!component || !/^(box|grid|grid-item|row)$/i.test(component)) return false;
-  // A box with SVG arrows/icons or nested layout boxes is a single diagram.
-  // Keeping the outer container prevents the DOM walker from flattening it
-  // into unrelated paragraphs and individual SVG blocks.
-  return Boolean(element.querySelector('svg,canvas,[data-d-component="box"],[data-d-component="grid"]')
-    || element.hasAttribute('data-d-has-border')
-    || element.children.length > 2);
+  if (element.matches(VISUAL_LAYOUT)) {
+    return element.hasAttribute('data-d-component') || element.hasAttribute('data-d-has-border')
+      || element.hasAttribute('style') || Boolean(element.querySelector(`svg,canvas,${VISUAL_LAYOUT}`))
+      || element.children.length > 2;
+  }
+  // Keep a cluster of diagram parts together with its connector siblings.
+  const children = [...element.children];
+  return element.matches('div,span,section') && children.filter((child) => child.matches(VISUAL_LAYOUT)).length > 1
+    && children.every((child) => child.matches(`svg,canvas,${VISUAL_LAYOUT}`)
+      || VISUAL_CONNECTOR.test(child.textContent || ''));
 }
 
 function isLooseTextContainer(element) {
   if (!element.matches('div,section,article')) return false;
   if (element.querySelector('h1,h2,h3,h4,h5,h6,p,pre,blockquote,table,ul,ol,hr,figure,img')) return false;
-  if (element.querySelector('svg,canvas,math')) return false;
+  if (element.querySelector(`svg,canvas,math,${VISUAL_LAYOUT}`)) return false;
   const text = normalizePlainText(element.innerText || element.textContent || '');
   return text.length > 0 && text.length <= 100000;
 }
 
-function elementToDocumentBlock(element, diagnostics, order) {
+function elementToDocumentBlock(element, diagnostics, order, originals) {
   const kind = getBlockKind(element);
-  if (kind === 'html') {
-    const html = serializeRichFallback(element);
-    if (!html) return null;
-    diagnostics.push({ level: 'info', code: 'rich-html-fallback', message: '원본 형식으로 변환할 수 없는 시각 요소를 안전한 HTML/SVG 폴백으로 보존했습니다.' });
-    return {
-      id: crypto.randomUUID(), order, kind, text: normalizePlainText(element.textContent || '') || '시각 콘텐츠', html,
-    };
+  if (kind === 'html' || kind === 'box') {
+    const html = serializeRichFallback(element, originals);
+    const text = normalizePlainText(element.textContent || '').slice(0, 100000) || '시각 콘텐츠';
+    const markdown = kind === 'box' ? boxToMarkdown(element).slice(0, 120000) : undefined;
+    if (html) return { id: crypto.randomUUID(), order, kind, text, html, markdown };
+    diagnostics.push({ level: 'warning', code: 'visual-too-large', message: '시각 요소의 크기가 한도를 초과해 텍스트를 사용했습니다.' });
+    return { id: crypto.randomUUID(), order, kind, text, markdown };
   }
   const markdown = elementToBlockMarkdown(element, kind).trim();
   const text = kind === 'code' || kind === 'diagram'
@@ -1003,9 +956,9 @@ function getBlockKind(element) {
     return detectCodeLanguage(element) === 'mermaid' ? 'diagram' : 'code';
   }
   if (isRenderedMermaid(element)) return extractMermaidSource(element) ? 'diagram' : 'html';
-  if (isAnnotationBox(element)) return 'annotation';
   if (isStructuredDiagramContainer(element)) return 'box';
-  if (tag === 'svg' || tag === 'canvas') return 'html';
+  if (isAnnotationBox(element)) return 'annotation';
+  if (isRichVisualElement(element)) return 'html';
   if (/^h[1-6]$/.test(tag)) return 'heading';
   if (tag === 'pre') return detectCodeLanguage(element) === 'mermaid' ? 'diagram' : 'code';
   if (tag === 'blockquote') return 'quote';
@@ -1105,7 +1058,6 @@ function elementToBlockMarkdown(element, kind) {
     const fence = code.includes('```') ? '````' : '```';
     return `${fence}${language}\n${code}\n${fence}`;
   }
-  if (kind === 'box') return boxToMarkdown(element);
   if (kind === 'annotation') return annotationToMarkdown(element);
   if (kind === 'table') return tableToMarkdown(element);
   if (kind === 'list') return listToMarkdown(element, 0).trimEnd();
@@ -1268,22 +1220,74 @@ function isSimpleTable(table) {
       && !cell.querySelector('table,ul,ol,pre')));
 }
 
-function serializeRichFallback(element) {
-  const clone = element.cloneNode(true);
-  clone.querySelectorAll?.('script,style,iframe,object,embed,foreignObject').forEach((child) => child.remove());
-  clone.querySelectorAll?.('*').forEach((child) => {
-    const insideSvg = child instanceof SVGElement || Boolean(child.closest('svg'));
-    const structural = child.matches?.('[data-d-component="box"],[data-d-component="grid"],[data-d-component="grid-item"],[data-d-component="row"]');
+function serializeRichFallback(element, originals) {
+  let clone = element.cloneNode(true);
+  const snapshotNodes = [element, ...element.querySelectorAll('*')];
+  const clones = [clone, ...clone.querySelectorAll('*')];
+  for (let [index, child] of clones.entries()) {
+    if (child.matches('script,style,iframe,object,embed,foreignObject')) {
+      child.remove();
+      continue;
+    }
+    const insideSvg = child instanceof SVGElement;
+    const original = originals.get(snapshotNodes[index]);
+    const computed = original ? getComputedStyle(original) : null;
+    if (computed?.display === 'none' && index !== 0) {
+      child.remove();
+      continue;
+    }
+    if (original instanceof HTMLCanvasElement) {
+      const image = document.createElement('img');
+      image.alt = original.getAttribute('aria-label') || '캔버스 다이어그램';
+      try {
+        image.src = original.toDataURL('image/webp', 0.9);
+        image.width = original.clientWidth || original.width;
+        image.height = original.clientHeight || original.height;
+      } catch {
+        // A canvas with inaccessible cross-origin pixels keeps its label.
+      }
+      if (index === 0) clone = image;
+      else child.replaceWith(image);
+      child = image;
+    }
     for (const attribute of [...child.attributes]) {
       if (/^on/i.test(attribute.name) || /^data-reactroot$/i.test(attribute.name)) child.removeAttribute(attribute.name);
       if (!insideSvg && /^(class|id)$/i.test(attribute.name)) child.removeAttribute(attribute.name);
-      if (!insideSvg && attribute.name === 'style' && !structural) child.removeAttribute(attribute.name);
-      if (attribute.name === 'style' && /(?:javascript:|expression\s*\(|url\s*\()/i.test(attribute.value)) child.removeAttribute(attribute.name);
       if (/^(href|src|xlink:href)$/i.test(attribute.name) && /^(javascript:|data:text\/html)/i.test(attribute.value.trim())) child.removeAttribute(attribute.name);
     }
-  });
-  const standaloneSvg = clone.matches?.('svg') ? clone : clone.querySelector?.(':scope > svg');
-  return (standaloneSvg?.outerHTML || clone.outerHTML).slice(0, 200000);
+    child.removeAttribute('style');
+    if (!computed || !child.style) continue;
+    const properties = insideSvg ? [...VISUAL_STYLES, ...SVG_VISUAL_STYLES] : VISUAL_STYLES;
+    for (const property of properties) {
+      let value = computed.getPropertyValue(property);
+      if (!value || /^(?:normal|none|auto|0px|rgba\(0, 0, 0, 0\))$/.test(value)
+        || /^(?:border|border-(?:top|right|bottom|left))$/.test(property) && /^0px none\b/.test(value)
+        || /url\s*\(|expression\s*\(/i.test(value)) continue;
+      if (property === 'grid-template-columns' && /^(?:[\d.]+px\s*)+$/.test(value)) {
+        value = value.trim().split(/\s+/).map((track) => `minmax(0, ${parseFloat(track) || 0.01}fr)`).join(' ');
+      }
+      if (property === 'grid-template-rows' && !original.style?.gridTemplateRows && /^(?:[\d.]+px\s*)+$/.test(value)) continue;
+      child.style.setProperty(property, value);
+    }
+    for (const property of ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height']) {
+      // Explicit sizes belong to the diagram. Keep computed auto-layout sizes fluid.
+      const size = original.style?.getPropertyValue(property);
+      if (size && /^(?:auto|(?:\d*\.)?\d+(?:px|em|rem|%)?)$/.test(size)) child.style.setProperty(property, size);
+    }
+    if (index === 0 && !insideSvg) {
+      child.style.setProperty('max-width', '100%');
+      if (!child.style.backgroundColor) {
+        for (let ancestor = original.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          const color = getComputedStyle(ancestor).backgroundColor;
+          if (color === 'rgba(0, 0, 0, 0)' || color === 'transparent') continue;
+          child.style.backgroundColor = color;
+          break;
+        }
+      }
+    }
+  }
+  const html = clone.outerHTML;
+  return html.length <= 200000 ? html : '';
 }
 
 function extractLatex(element) {
@@ -1322,7 +1326,8 @@ function normalizePlainText(value) {
 
 function isRenderedMermaid(element) {
   return element.matches?.('[data-testid*="mermaid"], [data-mermaid], .mermaid, .mermaid-chart')
-    || Boolean(element.querySelector?.('svg[id*="mermaid"], svg[aria-roledescription*="flowchart"], svg[aria-roledescription*="diagram"]'));
+    || element.matches?.('svg[id*="mermaid"], svg[aria-roledescription*="flowchart"], svg[aria-roledescription*="diagram"]')
+    || Boolean(element.querySelector?.(':scope > svg[id*="mermaid"], :scope > svg[aria-roledescription*="flowchart"], :scope > svg[aria-roledescription*="diagram"]'));
 }
 
 function extractMermaidSource(element) {

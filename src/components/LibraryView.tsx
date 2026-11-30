@@ -4,6 +4,7 @@ import { dbDeleteDocument, dbGet, dbGetAll, dbPut, type PdfMeta } from '../utils
 import { createPdfId, downloadPdf, looksLikePdf, pdfNameFromUrl } from '../utils/pdf';
 import { deleteWebDocument, isExtension, listWebDocuments, saveWebDocument, type WebDocument } from '../utils/extension';
 import { documentFromClipboard } from '../utils/clipboard';
+import { parseChatGptExporter } from '../utils/chatGptExporter';
 import './LibraryView.css';
 
 export function LibraryView() {
@@ -54,15 +55,6 @@ export function LibraryView() {
     setViewMode('reader');
   }, [setCurrentPdf, setViewMode]);
 
-  const openPdfFile = useCallback(async (file: File) => {
-    setError('');
-    try {
-      await storeAndOpen(await file.arrayBuffer(), file.name);
-    } catch (reason) {
-      setError((reason as Error).message);
-    }
-  }, [storeAndOpen]);
-
   const handleUrlLoad = useCallback(async () => {
     const value = urlInput.trim();
     if (!value) return;
@@ -103,6 +95,27 @@ export function LibraryView() {
     history.replaceState(null, '', `${location.pathname}?webdoc=${encodeURIComponent(document.id)}`);
   }, [setViewMode]);
 
+  const saveImportedDocument = useCallback(async (parsed: WebDocument) => {
+    const stored = isExtension() ? await saveWebDocument(parsed) : parsed;
+    setWebDocuments((items) => [stored, ...items.filter((item) => item.id !== stored.id)]);
+    openWebDocument(stored);
+  }, [openWebDocument]);
+
+  const openFile = useCallback(async (file: File) => {
+    setError('');
+    try {
+      if (file.name.toLowerCase().endsWith('.json') || file.type === 'application/json') {
+        const parsed = parseChatGptExporter(await file.text());
+        if (!parsed) throw new Error('ChatGPT Exporter JSON 형식을 확인해 주세요.');
+        await saveImportedDocument(parsed);
+      } else {
+        await storeAndOpen(await file.arrayBuffer(), file.name);
+      }
+    } catch (reason) {
+      setError((reason as Error).message);
+    }
+  }, [saveImportedDocument, storeAndOpen]);
+
   const removeWebDocument = useCallback(async (event: React.MouseEvent, id: string) => {
     event.stopPropagation();
     if (!confirm('가져온 답변과 연결된 메모·대화를 삭제할까요?')) return;
@@ -113,20 +126,19 @@ export function LibraryView() {
 
   const handlePaste = useCallback(async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     event.preventDefault();
+    const input = event.currentTarget;
     setPasteLoading(true);
     setError('');
     try {
       const parsed = await documentFromClipboard(event.clipboardData);
-      const stored = isExtension() ? await saveWebDocument(parsed) : parsed;
-      setWebDocuments((items) => [stored, ...items.filter((item) => item.id !== stored.id)]);
-      openWebDocument(stored);
+      await saveImportedDocument(parsed);
     } catch (reason) {
       setError((reason as Error).message);
     } finally {
       setPasteLoading(false);
-      event.currentTarget.value = '';
+      input.value = '';
     }
-  }, [openWebDocument]);
+  }, [saveImportedDocument]);
 
   return (
     <div className="library-view">
@@ -147,17 +159,17 @@ export function LibraryView() {
             event.preventDefault();
             setDragOver(false);
             const file = event.dataTransfer.files[0];
-            if (file) void openPdfFile(file);
+            if (file) void openFile(file);
           }}
           onClick={() => fileInputRef.current?.click()}
         >
-          <input ref={fileInputRef} type="file" accept="application/pdf,.pdf" onChange={(event) => {
+          <input ref={fileInputRef} type="file" accept="application/pdf,.pdf,application/json,.json" onChange={(event) => {
             const file = event.target.files?.[0];
-            if (file) void openPdfFile(file);
+            if (file) void openFile(file);
           }} hidden />
           <div className="upload-icon">PDF</div>
-          <p className="upload-text">PDF를 끌어놓거나 클릭해 여세요.</p>
-          <p className="upload-hint">웹 PDF는 아래에 주소를 붙여넣을 수도 있습니다.</p>
+          <p className="upload-text">PDF 또는 ChatGPT Exporter JSON을 여세요.</p>
+          <p className="upload-hint">파일을 끌어놓거나 클릭해 선택하세요.</p>
         </div>
 
         <div className="url-input-group">

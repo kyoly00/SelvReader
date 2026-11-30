@@ -30,14 +30,6 @@
 .web-document th { background:var(--bg-tertiary); font-weight:650; }
 .web-document hr { margin:28px 0; border:0; border-top:1px solid var(--border-default); }
 .web-document img { max-width:100%; height:auto; border-radius:var(--radius-sm); }
-.rich-html-block { max-width:100%; margin:16px 0; padding:12px; overflow:auto; border:1px solid var(--border-subtle); border-radius:var(--radius-md); background:var(--bg-primary); }
-.rich-html-block svg { display:block; max-width:100%; height:auto; margin:auto; }
-.rich-html-block canvas { max-width:100%; }
-.rich-html-block table { margin:0; }
-.rich-html-block [data-d-component="box"] { display:flex; flex-direction:column; }
-.rich-html-block [data-d-component="row"] { display:flex; flex-direction:row; }
-.rich-html-block [data-d-component="grid"] { display:grid; }
-.rich-html-block [data-d-component="grid-item"] { min-width:0; }
 .web-document .katex-display { max-width:100%; overflow-x:auto; overflow-y:hidden; padding:6px 0; }
 .mermaid-diagram { margin:18px 0; padding:16px; overflow:auto; border:1px solid var(--border-subtle); border-radius:var(--radius-md); background:#fcfcfc; text-align:center; }
 .mermaid-diagram svg { display:block; width:auto; min-width:520px; max-width:none; height:auto; margin:0 auto; }

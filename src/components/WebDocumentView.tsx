@@ -1,16 +1,18 @@
-import { Children, isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Children, isValidElement, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkFootnotes from 'remark-footnotes';
 import rehypeKatex from 'rehype-katex';
-import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import type { DocumentCitation, WebDocument } from '../utils/extension';
 import type { AnnotationRecord, HighlightRecord } from '../utils/db';
 import { CodeBlock } from './CodeBlock';
+import { MermaidDiagram } from './MermaidDiagram';
 import { remarkCallouts } from '../utils/remarkCallouts';
+import { sanitizeVisualMarkup } from '../utils/visualMarkup';
 import './WebDocumentView.css';
+import './WebDocumentVisuals.css';
 import './WebDocumentPrint.css';
 
 export function WebDocumentView({
@@ -108,7 +110,7 @@ export function WebDocumentView({
           return (
             <div className="web-block-shell" key={block.id}>
               <div className={`web-markdown-block kind-${block.kind}`} data-block-id={block.id}>
-                {block.kind === 'html' && block.html ? <SanitizedRichHtml html={block.html} /> : <ReactMarkdown
+                {block.html ? <SanitizedRichHtml html={block.html} /> : <ReactMarkdown
                   remarkPlugins={[remarkGfm, remarkMath, remarkFootnotes as unknown as typeof remarkGfm, remarkCallouts]}
                   rehypePlugins={[rehypeKatex]}
                   urlTransform={(url) => url.startsWith('selvreader-citation:') || /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url)
@@ -127,7 +129,9 @@ export function WebDocumentView({
                       const child = Children.toArray(children)[0];
                       if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
                         const language = child.props.className?.match(/(?:^|\s)language-([^\s]+)/)?.[1] || 'text';
-                        return <CodeBlock source={String(child.props.children || '').replace(/\n$/, '')} language={language} />;
+                        const source = String(child.props.children || '').replace(/\n$/, '');
+                        if (language.toLowerCase() === 'mermaid') return <MermaidDiagram source={source} />;
+                        return <CodeBlock source={source} language={language} />;
                       }
                       return <pre {...props}>{children}</pre>;
                     },
@@ -183,19 +187,9 @@ function selectionEndpointRect(rects: DOMRect[], event: MouseEvent): DOMRect {
 }
 
 function SanitizedRichHtml({ html }: { html: string }) {
-  const isSvg = /^\s*<svg[\s>]/i.test(html);
-  const safeHtml = DOMPurify.sanitize(html, {
-    USE_PROFILES: { html: true, svg: true, svgFilters: true },
-    FORBID_TAGS: isSvg ? ['script', 'iframe', 'object', 'embed', 'foreignObject'] : ['script', 'style', 'iframe', 'object', 'embed', 'foreignObject'],
-    FORBID_ATTR: ['srcdoc'],
-  });
-  // Small SVGs can use a data URL; large diagrams stay inline below to avoid
-  // browser URL-size limits and broken-image placeholders.
-  if (isSvg && safeHtml && safeHtml.length < 50000) {
-    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(safeHtml)}`;
-    return <div className="rich-html-block" role="figure" aria-label="원본 SVG 다이어그램"><img src={dataUrl} alt="원본 다이어그램" /></div>;
-  }
-  return <div className="rich-html-block" role="figure" aria-label="원본 시각 콘텐츠"
+  const id = useId();
+  const safeHtml = useMemo(() => sanitizeVisualMarkup(html, `visual-${id.replace(/[^a-z0-9-]/gi, '')}`), [html, id]);
+  return <div className="rich-html-block" data-selvreader-visual="" role="figure" aria-label="원본 시각 콘텐츠"
     dangerouslySetInnerHTML={{ __html: safeHtml }} />;
 }
 
@@ -249,7 +243,9 @@ function markTextRange(root: HTMLElement, start: number, end: number, id: string
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
     const next = offset + node.data.length;
-    if (next > start && offset < end) nodes.push({ node, start: offset, end: next });
+    if (next > start && offset < end && !node.parentElement?.closest('svg')) {
+      nodes.push({ node, start: offset, end: next });
+    }
     offset = next;
   }
   for (const entry of nodes.reverse()) {

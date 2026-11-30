@@ -9,6 +9,7 @@ import { QuickActionModal, type InlineTranslation } from './components/QuickActi
 import { SettingsModal } from './components/SettingsModal';
 import { AIPanel } from './components/AIPanel';
 import { WebDocumentView } from './components/WebDocumentView';
+import webDocumentVisualStyles from './components/WebDocumentVisuals.css?inline';
 import type { WebTextSelection } from './components/WebDocumentView';
 import {
   dbDelete,
@@ -569,7 +570,7 @@ function App() {
     const clone = article?.cloneNode(true) as HTMLElement | undefined;
     clone?.querySelectorAll('.web-note-anchor,.citation-popover,.render-diagnostics,.code-block-toolbar').forEach((node) => node.remove());
     const body = clone?.outerHTML || `<pre>${escapeHtml(webDocumentMarkdown(currentWebDocument))}</pre>`;
-    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(currentWebDocument.title)}</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;font:16px/1.75 system-ui,sans-serif;color:#18181b}img,svg{max-width:100%;height:auto}pre{overflow:auto;padding:14px;background:#f4f4f5;border-radius:8px}code{font-family:ui-monospace,monospace}table{border-collapse:collapse}th,td{padding:7px 10px;border:1px solid #d4d4d8}blockquote,.callout{padding-left:14px;border-left:3px solid #8b5cf6}</style></head><body>${body}</body></html>`;
+    const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(currentWebDocument.title)}</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;font:16px/1.75 system-ui,sans-serif;color:#18181b}img,svg{max-width:100%;height:auto}pre{overflow:auto;padding:14px;background:#f4f4f5;border-radius:8px}code{font-family:ui-monospace,monospace}table{border-collapse:collapse}th,td{padding:7px 10px;border:1px solid #d4d4d8}blockquote,.callout{padding-left:14px;border-left:3px solid #8b5cf6}${webDocumentVisualStyles}</style></head><body>${body}</body></html>`;
     downloadBlob(html, 'text/html;charset=utf-8', `${safeFileName(currentWebDocument.title)}.html`);
   }, [currentWebDocument]);
 
