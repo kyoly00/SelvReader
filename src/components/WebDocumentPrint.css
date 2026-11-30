@@ -1,0 +1,85 @@
+@media print {
+  @page selvreader-web-document {
+    size: A4;
+    margin: 17mm;
+  }
+
+  html:has(.web-document) {
+    color-scheme: light;
+    height: auto;
+    overflow: visible;
+  }
+
+  html:has(.web-document) :is(body, #root, .app, .app-content, .panel-center, .web-document-scroll) {
+    display: block;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    background: #fff;
+  }
+
+  #selvreader-app:has(.web-document) > :not(.app-content),
+  .reader-layout:has(.web-document) > :not(.panel-center),
+  .web-document :is(.web-note-anchor, .citation-popover, .render-diagnostics, .code-block-toolbar) {
+    display: none;
+  }
+
+  .web-document {
+    --bg-primary: #fff;
+    --bg-secondary: #fff;
+    --bg-tertiary: #f4f4f5;
+    --text-primary: #18181b;
+    --text-secondary: #52525b;
+    --text-tertiary: #52525b;
+    --accent-primary: #6d28d9;
+    --accent-secondary: #5b21b6;
+    --border-default: #d4d4d8;
+    --border-subtle: #dddde2;
+
+    page: selvreader-web-document;
+    width: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    color: var(--text-primary);
+    font-size: 11pt;
+    line-height: 1.7;
+  }
+
+  .web-document header { padding-bottom: 14px; margin-bottom: 18px; }
+  .web-document :is(h1, h2, h3, h4, h5, h6) { break-after: avoid-page; }
+  .web-document h1 { font-size: 24pt; }
+  .web-document h2 { font-size: 16pt; }
+  .web-document h3 { font-size: 13pt; }
+  .web-document a { overflow-wrap: anywhere; }
+  .web-document .citation-button { color: var(--accent-secondary) !important; }
+
+  .web-document :is(pre, .code-block, .rich-html-block, .katex-display, .mermaid-diagram) {
+    overflow: visible;
+  }
+
+  .web-document pre {
+    margin-block: 12px;
+    background: var(--bg-tertiary);
+    font-size: 9pt;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .web-document pre :is(code, span) { color: inherit; white-space: inherit; }
+
+  .web-document table {
+    display: table;
+    width: 100%;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+
+  .web-document :is(tr, img, svg) { break-inside: avoid; }
+  .web-document :is(img, svg, canvas) { max-width: 100%; height: auto; }
+  .web-document .mermaid-diagram svg { min-width: 0; }
+}

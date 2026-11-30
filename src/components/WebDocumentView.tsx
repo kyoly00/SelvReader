@@ -11,6 +11,7 @@ import type { AnnotationRecord, HighlightRecord } from '../utils/db';
 import { CodeBlock } from './CodeBlock';
 import { remarkCallouts } from '../utils/remarkCallouts';
 import './WebDocumentView.css';
+import './WebDocumentPrint.css';
 
 export function WebDocumentView({
   document,
