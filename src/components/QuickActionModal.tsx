@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_PDF_FONT_SIZE, MAX_PDF_FONT_SIZE, MIN_PDF_FONT_SIZE } from '../utils/pdfEditGeometry';
 import './QuickActionModal.css';
 
-type QuickActionIconName = 'explain' | 'highlight' | 'translate' | 'note' | 'ask';
+type QuickActionIconName = 'explain' | 'highlight' | 'translate' | 'note' | 'ask' | 'overwriteText';
 
 function QuickActionIcon({ name }: { name: QuickActionIconName }) {
   const paths: Record<QuickActionIconName, React.ReactNode> = {
@@ -11,6 +11,7 @@ function QuickActionIcon({ name }: { name: QuickActionIconName }) {
     translate: <><path d="M4 5h10M9 3v2m-3 4c1.4 3.2 3.6 5.3 7 6.5M12 7c-1.2 4.2-3.7 7.3-7 9" /><path d="m15 19 3-7 3 7m-5-2h4" /></>,
     note: <><path d="M5 3h11l3 3v15H5z" /><path d="M16 3v4h4M8 11h8M8 15h6" /></>,
     ask: <><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z" /><path d="M9.5 9a2.5 2.5 0 0 1 4.8 1c0 1.7-2.3 1.8-2.3 3.3M12 16h.01" /></>,
+    overwriteText: <><path d="m3 15 4.5-12L12 15M4.5 11h6" /><path d="m13 17.5 6.5-6.5 2.5 2.5-6.5 6.5L12 21z" /></>,
   };
   return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
 }
@@ -157,7 +158,7 @@ export function QuickActionModal({
   }, [anchorElement, anchorX, anchorY, expanded, x, y]);
 
   return (
-    <div className={`quick-action-modal glass animate-fade-in-scale ${expanded ? 'expanded-popover' : ''}${translation ? ' translation-popover' : ''}`} ref={ref}
+    <div className={`quick-action-modal animate-fade-in-scale${expanded ? ' expanded-popover' : ''}`} ref={ref}
       role={expanded ? 'dialog' : 'toolbar'}
       aria-label={translation ? '번역 결과' : overwriteDraft !== null ? '텍스트 덮어쓰기' : noteEditorOpen ? '메모 작성' : '선택 영역 빠른 작업'}
       style={{
@@ -225,7 +226,7 @@ export function QuickActionModal({
           <div className="qa-note-actions">
             <span>Ctrl+Enter로 저장</span>
             <button className="qa-btn" onClick={() => { setNoteEditorOpen(false); setNoteError(''); }} disabled={noteSaving}>취소</button>
-            <button className="qa-btn qa-note-save" onClick={() => void saveNote()} disabled={!noteDraft.trim() || noteSaving}>
+            <button className="qa-btn qa-btn-accent" onClick={() => void saveNote()} disabled={!noteDraft.trim() || noteSaving}>
               {noteSaving ? '저장 중…' : '저장'}
             </button>
           </div>
@@ -242,11 +243,11 @@ export function QuickActionModal({
           <IconActionButton icon="translate" label="번역" shortcut="T" onClick={onTranslate} />
           <IconActionButton icon="note" label="메모" onClick={() => setNoteEditorOpen(true)} />
           <IconActionButton icon="ask" label="AI 질문" shortcut="Q" accent onClick={onAiQuestion} />
-          {textOverwrite && <button type="button" className="qa-btn" onClick={() => {
+          {textOverwrite && <IconActionButton icon="overwriteText" label="텍스트 덮어쓰기" onClick={() => {
             setOverwriteError('');
             setOverwriteSize(String(textOverwrite.fontSize));
             setOverwriteDraft(textOverwrite.text);
-          }}>텍스트 덮어쓰기</button>}
+          }} />}
         </>
       )}
     </div>
