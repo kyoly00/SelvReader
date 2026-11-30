@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { degrees, PDFDocument, type PDFPage } from 'pdf-lib';
 import { useAppStore } from './stores/appStore';
 import { LibraryView } from './components/LibraryView';
 import { Toolbar } from './components/Toolbar';
@@ -16,14 +17,18 @@ import {
   type AnnotationRecord,
   type ChatMessageRecord,
   type HighlightRecord,
+  type NormalizedRect,
+  type PdfEditRecord,
 } from './utils/db';
 import { getWebDocument, requestAI, type AIAction, type WebDocument } from './utils/extension';
 import { buildSmartContext } from './utils/context';
 import { createPdfId, downloadPdf, pdfNameFromUrl } from './utils/pdf';
+import { containImage, FULL_IMAGE_CROP, PDF_TEXT_LINE_HEIGHT, pdfFontSize, textBoxHeight } from './utils/pdfEditGeometry';
 import './App.css';
 
 interface ActiveSelection {
   id: string;
+  documentId?: string;
   x: number;
   y: number;
   text: string;
@@ -36,6 +41,16 @@ interface ActiveSelection {
   anchorElement?: HTMLElement;
   anchorX?: number;
   anchorY?: number;
+  regionBounds?: NormalizedRect;
+  overwriteFontSize?: number;
+}
+
+interface ImageEditTarget {
+  documentId: string;
+  page: number;
+  pageAspect: number;
+  bounds?: NormalizedRect;
+  selectionId?: string;
 }
 
 interface HighlightUndoEntry {
@@ -64,11 +79,13 @@ function App() {
     pdfMetadata,
   } = useAppStore();
   const [outline, setOutline] = useState<OutlineItem[]>([]);
-  const [activeSelection, setActiveSelection] = useState<ActiveSelection | null>(null);
+  const [selectionState, setActiveSelection] = useState<ActiveSelection | null>(null);
   const [translationPopover, setTranslationPopover] = useState<TranslationPopoverState | null>(null);
   const [pendingSelections, setPendingSelections] = useState<ActiveSelection[]>([]);
   const [highlights, setHighlights] = useState<HighlightRecord[]>([]);
   const [notes, setNotes] = useState<AnnotationRecord[]>([]);
+  const [pdfEdits, setPdfEdits] = useState<PdfEditRecord[]>([]);
+  const [selectedPdfEditId, setSelectedPdfEditId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
@@ -85,7 +102,10 @@ function App() {
   const highlightUndoRef = useRef<HighlightUndoEntry[]>([]);
   const initialActionRef = useRef<AIAction | null>(null);
   const initialComposeRef = useRef(false);
+  const editImageInputRef = useRef<HTMLInputElement>(null);
+  const editImageTargetRef = useRef<ImageEditTarget | null>(null);
   const documentId = currentPdf?.id || currentWebDocument?.id || '';
+  const activeSelection = selectionState?.documentId && selectionState.documentId !== documentId ? null : selectionState;
 
   useEffect(() => {
     if (initializedRef.current) return;
@@ -118,17 +138,23 @@ function App() {
 
   useEffect(() => {
     if (!documentId) return;
+    let active = true;
     highlightUndoRef.current = [];
     void Promise.all([
       dbGetByDocument<HighlightRecord>('highlights', documentId),
       dbGetByDocument<AnnotationRecord>('annotations', documentId),
       dbGetByDocument<ChatMessageRecord>('chatMessages', documentId),
-    ]).then(([storedHighlights, storedNotes, storedMessages]) => {
+      dbGetByDocument<PdfEditRecord>('pdfEdits', documentId),
+    ]).then(([storedHighlights, storedNotes, storedMessages, storedEdits]) => {
+      if (!active) return;
       setHighlights(storedHighlights);
       setNotes(storedNotes.sort((a, b) => a.createdAt - b.createdAt));
       setMessages(storedMessages.sort((a, b) => a.createdAt - b.createdAt));
+      setPdfEdits(storedEdits.sort((a, b) => a.createdAt - b.createdAt));
+      setSelectedPdfEditId(null);
       setLoadedDocumentId(documentId);
     });
+    return () => { active = false; };
   }, [documentId]);
 
   const runAction = useCallback(async (action: AIAction, question = '') => {
@@ -201,6 +227,7 @@ function App() {
         ? current
         : [...current, activeSelection]);
       setSelectedText(activeSelection.text);
+      window.getSelection()?.removeAllRanges();
     }
     setActiveSelection(null);
     setRightPanelOpen(true);
@@ -270,6 +297,7 @@ function App() {
     const webSelection = selection && 'blockId' in selection ? selection : undefined;
     const nextSelection: ActiveSelection = {
       id: crypto.randomUUID(),
+      documentId,
       x: rect.x + rect.width / 2,
       y: rect.bottom,
       text,
@@ -281,25 +309,28 @@ function App() {
       anchorElement: selection?.anchorElement,
       anchorX: selection?.anchorX,
       anchorY: selection?.anchorY,
+      overwriteFontSize: pdfSelection?.overwriteFontSize,
     };
     setActiveSelection(nextSelection);
-  }, []);
+  }, [documentId]);
 
   const selectRegion = useCallback((selection: PdfRegionSelection) => {
-    const nextSelection: ActiveSelection = {
+    setTranslationPopover(null);
+    setActiveSelection({
       id: crypto.randomUUID(),
+      documentId,
       x: selection.rect.x + selection.rect.width / 2,
       y: selection.rect.bottom,
       text: `${selection.page}페이지 이미지 영역`,
       page: selection.page,
       imageDataUrl: selection.imageDataUrl,
-    };
-    setSelectedText(nextSelection.text);
-    setPendingSelections((current) => [...current, nextSelection]);
-    setActiveSelection(null);
+      regionBounds: selection.bounds,
+      anchorElement: selection.anchorElement,
+      anchorX: selection.bounds.x + selection.bounds.width / 2,
+      anchorY: selection.bounds.y + selection.bounds.height,
+    });
     setRegionSelectMode(false);
-    prepareQuestion();
-  }, [prepareQuestion, setSelectedText]);
+  }, [documentId]);
 
   const addHighlight = useCallback(async () => {
     if (!documentId || !activeSelection) return;
@@ -367,8 +398,112 @@ function App() {
     setNotes((current) => current.filter((note) => note.id !== id));
   }, []);
 
+  const addTextEdit = useCallback(async (selection?: ActiveSelection, text = '새 텍스트', requestedFontSize?: number) => {
+    if (!currentPdf || loadedDocumentId !== currentPdf.id) return;
+    const bounds = selection?.rects?.length ? rectangleBounds(selection.rects) : null;
+    const x = bounds ? Math.max(0, bounds.left) : 0.12;
+    const y = bounds ? Math.max(0, bounds.top) : 0.12;
+    const fontSize = pdfFontSize(requestedFontSize ?? selection?.overwriteFontSize);
+    const pageHeight = (selection?.anchorElement?.getBoundingClientRect().height ?? 0) / useAppStore.getState().zoom;
+    const height = bounds ? Math.min(1, bounds.bottom) - y : 0.12;
+    const now = Date.now();
+    const edit: PdfEditRecord = {
+      id: crypto.randomUUID(), documentId: currentPdf.id, page: selection?.page ?? currentPage, kind: 'text',
+      x, y, width: bounds ? Math.min(1, bounds.right) - x : 0.32,
+      height: textBoxHeight({ y, height }, fontSize, pageHeight),
+      text, fontSize,
+      createdAt: now, updatedAt: now,
+    };
+    await dbPut('pdfEdits', edit);
+    if (useAppStore.getState().currentPdf !== currentPdf) return;
+    setPdfEdits((current) => [...current, edit]);
+    setSelectedPdfEditId(edit.id);
+    if (selection) {
+      setActiveSelection((current) => current?.id === selection.id ? null : current);
+      window.getSelection()?.removeAllRanges();
+    }
+  }, [currentPage, currentPdf, loadedDocumentId]);
+
+  const chooseImageEdit = useCallback((selection?: ActiveSelection) => {
+    if (!currentPdf || loadedDocumentId !== currentPdf.id) return;
+    const page = selection?.page ?? currentPage;
+    const pageElement = selection?.anchorElement ?? document.querySelector(`#pdf-viewer [data-page="${page}"]`);
+    const pageRect = pageElement?.getBoundingClientRect();
+    editImageTargetRef.current = {
+      documentId: currentPdf.id,
+      page,
+      pageAspect: pageRect?.height && pageRect.width ? pageRect.width / pageRect.height : 1,
+      bounds: selection?.regionBounds,
+      selectionId: selection?.id,
+    };
+    editImageInputRef.current?.click();
+  }, [currentPage, currentPdf, loadedDocumentId]);
+
+  const addImageEdit = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    const target = editImageTargetRef.current;
+    editImageTargetRef.current = null;
+    if (!file || !target || target.documentId !== currentPdf?.id) return;
+    if (!file.type.startsWith('image/')) {
+      window.alert('이미지 파일만 삽입할 수 있습니다.');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      window.alert('12MB 이하의 이미지를 선택하세요.');
+      return;
+    }
+    try {
+      const imageDataUrl = await readFileAsDataUrl(file);
+      const image = await loadImage(imageDataUrl);
+      if (useAppStore.getState().currentPdf !== currentPdf) return;
+      const imageAspectRatio = image.naturalWidth / image.naturalHeight;
+      const initialSize = containImage(0.36, 0.6, imageAspectRatio / target.pageAspect);
+      const bounds = target.bounds ?? {
+        x: 0.12, y: 0.18, width: initialSize.width, height: initialSize.height,
+      };
+      const now = Date.now();
+      const edit: PdfEditRecord = {
+        id: crypto.randomUUID(), documentId: target.documentId, page: target.page, kind: 'image',
+        ...bounds, imageDataUrl, imageAspectRatio, cover: Boolean(target.bounds), createdAt: now, updatedAt: now,
+      };
+      await dbPut('pdfEdits', edit);
+      if (useAppStore.getState().currentPdf !== currentPdf) return;
+      setPdfEdits((current) => [...current, edit]);
+      setSelectedPdfEditId(edit.id);
+      setActiveSelection((current) => current?.id === target.selectionId ? null : current);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : '이미지를 삽입하지 못했습니다.');
+    }
+  }, [currentPdf]);
+
+  const updatePdfEdit = useCallback((edit: PdfEditRecord) => {
+    setPdfEdits((current) => current.map((item) => item.id === edit.id ? edit : item));
+  }, []);
+
+  const savePdfEdit = useCallback(async (edit: PdfEditRecord) => {
+    const saved = { ...edit, updatedAt: Date.now() };
+    updatePdfEdit(saved);
+    await dbPut('pdfEdits', saved);
+  }, [updatePdfEdit]);
+
+  const deletePdfEdit = useCallback(async (id: string) => {
+    await dbDelete('pdfEdits', id);
+    setPdfEdits((current) => current.filter((edit) => edit.id !== id));
+    setSelectedPdfEditId((current) => current === id ? null : current);
+  }, []);
+
+  const togglePdfEditLock = useCallback((edit: PdfEditRecord) => {
+    void savePdfEdit({ ...edit, locked: !edit.locked });
+  }, [savePdfEdit]);
+
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && activeSelection) {
+        setActiveSelection(null);
+        setTranslationPopover(null);
+        return;
+      }
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault();
@@ -379,7 +514,6 @@ function App() {
       if (!activeSelection.imageDataUrl && event.key.toLowerCase() === 'h') void addHighlight();
       if (!activeSelection.imageDataUrl && event.key.toLowerCase() === 't') void translateSelection();
       if (event.key.toLowerCase() === 'q') prepareQuestion();
-      if (event.key === 'Escape') setActiveSelection(null);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
@@ -439,11 +573,19 @@ function App() {
     downloadBlob(html, 'text/html;charset=utf-8', `${safeFileName(currentWebDocument.title)}.html`);
   }, [currentWebDocument]);
 
-  const exportPdf = useCallback(() => {
-    // Preserve a source PDF rather than rebuilding it from rendered canvases.
-    // This keeps selectable text, vector figures, links, and metadata intact.
+  const exportPdf = useCallback(async () => {
     if (currentPdf) {
-      downloadBlob(new Blob([currentPdf.data], { type: 'application/pdf' }), `${safeFileName(currentPdf.name.replace(/\.pdf$/i, ''))}.pdf`);
+      try {
+        const edits = pdfEdits.filter((edit) => edit.documentId === currentPdf.id);
+        const bytes = edits.length
+          ? await writePdfEdits(currentPdf.data, edits)
+          : currentPdf.data;
+        const blobBytes = bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes).buffer;
+        downloadBlob(new Blob([blobBytes], { type: 'application/pdf' }), `${safeFileName(currentPdf.name.replace(/\.pdf$/i, ''))}.pdf`);
+      } catch (error) {
+        console.error('PDF 편집본 저장 실패', error);
+        window.alert(`편집한 PDF를 저장하지 못했습니다. ${(error as Error).message}`);
+      }
       return;
     }
     if (!currentWebDocument) return;
@@ -461,7 +603,7 @@ function App() {
       @page{size:A4;margin:17mm}*{box-sizing:border-box}body{margin:0;color:#18181b;background:#fff;font:11pt/1.7 system-ui,-apple-system,"Segoe UI",sans-serif}article{max-width:100%}header{padding-bottom:14px;margin-bottom:18px;border-bottom:1px solid #d4d4d8}h1{font-size:24pt;line-height:1.25;margin:6px 0 0}h2{font-size:16pt;margin:26px 0 8px}h3{font-size:13pt;margin:20px 0 6px}p{margin:9px 0}a{color:#5b21b6;text-decoration:none}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0;padding:12px;background:#f4f4f5;border:1px solid #e4e4e7;border-radius:7px;font:9pt/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre code{background:transparent;padding:0}blockquote,.callout{margin:12px 0;padding:10px 12px;border-left:4px solid #8b5cf6;background:#f5f3ff;border-radius:4px}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:9.5pt}th,td{padding:6px 8px;border:1px solid #d4d4d8;text-align:left;vertical-align:top}th{background:#f4f4f5}img,svg{max-width:100%;height:auto}.source-badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#ede9fe;color:#6d28d9;font-size:8pt}.citation-registry{margin-top:26px;padding-top:12px;border-top:1px solid #d4d4d8}.web-highlight{color:inherit!important}@media print{a{color:#18181b}.code-block,table{break-inside:avoid}}
     </style></head><body>${body}<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),150));</script></body></html>`);
     printWindow.document.close();
-  }, [currentPdf, currentWebDocument]);
+  }, [currentPdf, currentWebDocument, pdfEdits]);
 
   const resizePanel = useCallback((side: 'left' | 'right', event: React.MouseEvent) => {
     event.preventDefault();
@@ -495,8 +637,10 @@ function App() {
       <Toolbar onExport={exportMarkdown} onExportPdf={exportPdf} onCopy={() => void copyWebDocument()} onExportHtml={exportHtml} leftPanelOpen={leftPanelOpen} rightPanelOpen={rightPanelOpen}
         onToggleLeftPanel={toggleLeftPanel} onToggleRightPanel={toggleRightPanel}
         regionSelectMode={regionSelectMode} onToggleRegionSelect={() => setRegionSelectMode((enabled) => !enabled)}
+        onAddText={() => void addTextEdit().catch(() => window.alert('텍스트를 저장하지 못했습니다.'))} onAddImage={chooseImageEdit}
         onFitWidth={() => setFitWidthRequest((value) => value + 1)}
         onPageNavigate={(page) => setPageNavigationRequest({ page, id: Date.now() })} />
+      <input ref={editImageInputRef} type="file" accept="image/*" hidden onChange={(event) => void addImageEdit(event)} />
       <div className={`app-content ${viewMode !== 'library' ? 'reader-layout' : ''}`}>
         {viewMode === 'library' ? <LibraryView /> : (
           <>
@@ -508,7 +652,13 @@ function App() {
               {viewMode === 'reader' && currentPdf && (
                 <PdfViewer key={currentPdf.id} highlights={highlights} notes={notes} onOutlineReady={setOutline}
                   onTextSelect={(selection) => selectText(selection.text, selection.rect, selection)}
+                  edits={loadedDocumentId === currentPdf.id ? pdfEdits : undefined} selectedEditId={selectedPdfEditId}
+                  onEditSelect={setSelectedPdfEditId} onEditChange={updatePdfEdit}
+                  onEditCommit={(edit) => void savePdfEdit(edit)} onEditDelete={(id) => void deletePdfEdit(id)}
+                  onEditToggleLock={togglePdfEditLock}
                   regionSelectMode={regionSelectMode} onRegionSelect={selectRegion}
+                  selectedRegion={activeSelection?.page && activeSelection.regionBounds &&
+                    activeSelection.anchorElement?.isConnected ? { page: activeSelection.page, bounds: activeSelection.regionBounds } : undefined}
                   fitWidthRequest={fitWidthRequest} pageNavigationRequest={pageNavigationRequest} />
               )}
               {viewMode === 'web' && currentWebDocument && (
@@ -529,12 +679,17 @@ function App() {
         )}
       </div>
 
-      {activeSelection && <QuickActionModal x={activeSelection.x} y={activeSelection.y}
+      {activeSelection && <QuickActionModal key={activeSelection.id} x={activeSelection.x} y={activeSelection.y}
         anchorElement={activeSelection.anchorElement} anchorX={activeSelection.anchorX} anchorY={activeSelection.anchorY}
         onExplain={() => void runAction('explain')} onHighlight={() => void addHighlight()}
         onTranslate={() => void translateSelection()} onAnnotate={addNote}
         onAiQuestion={prepareQuestion} onClose={() => { setActiveSelection(null); setTranslationPopover(null); }}
         isImage={Boolean(activeSelection.imageDataUrl)}
+        textOverwrite={currentPdf && loadedDocumentId === currentPdf.id && activeSelection.overwriteFontSize
+          ? { text: activeSelection.text, fontSize: pdfFontSize(activeSelection.overwriteFontSize),
+            onSave: (text, size) => addTextEdit(activeSelection, text, size) } : undefined}
+        onOverwriteImage={currentPdf && loadedDocumentId === currentPdf.id && activeSelection.regionBounds
+          ? () => chooseImageEdit(activeSelection) : undefined}
         translation={translationPopover?.selectionId === activeSelection.id ? translationPopover : undefined} />}
       {settingsOpen && <SettingsModal />}
     </div>
@@ -620,6 +775,140 @@ function downloadBlob(content: string | Blob, typeOrName: string, optionalName?:
   anchor.download = name;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('이미지를 읽지 못했습니다.'));
+    reader.onerror = () => reject(reader.error || new Error('이미지를 읽지 못했습니다.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function writePdfEdits(source: ArrayBuffer, edits: PdfEditRecord[]): Promise<Uint8Array> {
+  const pdf = await PDFDocument.load(source.slice(0));
+  const pages = pdf.getPages();
+  for (const edit of edits) {
+    const page = pages[edit.page - 1];
+    if (!page) continue;
+    const placement = pdfEditPlacement(page, edit);
+    const { width, height } = placement;
+    if (edit.kind === 'text') {
+      const text = await rasterizeTextEdit(edit, width, height);
+      const image = await pdf.embedPng(text);
+      page.drawImage(image, placement);
+    } else if (edit.imageDataUrl) {
+      const image = await pdf.embedPng(await rasterizeImage(edit.imageDataUrl, edit, width, height));
+      page.drawImage(image, placement);
+    }
+  }
+  return pdf.save();
+}
+
+function pdfEditPlacement(page: PDFPage, edit: PdfEditRecord) {
+  const crop = page.getCropBox();
+  const media = page.getMediaBox();
+  const clipped = {
+    left: Math.max(crop.x, media.x), bottom: Math.max(crop.y, media.y),
+    right: Math.min(crop.x + crop.width, media.x + media.width),
+    top: Math.min(crop.y + crop.height, media.y + media.height),
+  };
+  // Match the visible box PDF.js uses for normalized viewer coordinates.
+  const { left, bottom, right, top } = clipped.right > clipped.left && clipped.top > clipped.bottom
+    ? clipped
+    : { left: media.x, bottom: media.y, right: media.x + media.width, top: media.y + media.height };
+  const rotation = ((page.getRotation().angle % 360) + 360) % 360;
+  const sideways = rotation === 90 || rotation === 270;
+  const viewWidth = sideways ? top - bottom : right - left;
+  const viewHeight = sideways ? right - left : top - bottom;
+  const offsetX = edit.x * viewWidth;
+  const offsetY = (edit.y + edit.height) * viewHeight;
+  const size = { width: edit.width * viewWidth, height: edit.height * viewHeight };
+  switch (rotation) {
+    case 90: return { ...size, x: left + offsetY, y: bottom + offsetX, rotate: degrees(90) };
+    case 180: return { ...size, x: right - offsetX, y: bottom + offsetY, rotate: degrees(180) };
+    case 270: return { ...size, x: right - offsetY, y: top - offsetX, rotate: degrees(270) };
+    default: return { ...size, x: left + offsetX, y: top - offsetY };
+  }
+}
+
+async function rasterizeTextEdit(edit: PdfEditRecord, width: number, height: number): Promise<Uint8Array> {
+  const scale = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(width * scale));
+  canvas.height = Math.max(1, Math.ceil(height * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('텍스트 편집 이미지를 만들 수 없습니다.');
+  context.scale(scale, scale);
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, width, height);
+  const fontSize = pdfFontSize(edit.fontSize);
+  context.font = `${fontSize}px Arial, "Malgun Gothic", sans-serif`;
+  context.fillStyle = '#18181b';
+  context.textBaseline = 'top';
+  const lineHeight = fontSize * PDF_TEXT_LINE_HEIGHT;
+  const lines = wrapCanvasText(context, edit.text || '', Math.max(1, width - 4));
+  lines.slice(0, Math.max(1, Math.ceil(height / lineHeight))).forEach((line, index) => {
+    context.fillText(line, 2, (lineHeight - fontSize) / 2 + index * lineHeight);
+  });
+  return canvasToPng(canvas);
+}
+
+async function rasterizeImage(src: string, edit: PdfEditRecord, width: number, height: number): Promise<Uint8Array> {
+  const image = await loadImage(src);
+  const canvas = document.createElement('canvas');
+  const resolution = Math.min(3, 4096 / Math.max(width, height));
+  canvas.width = Math.max(1, Math.round(width * resolution));
+  canvas.height = Math.max(1, Math.round(height * resolution));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('삽입 이미지를 변환할 수 없습니다.');
+  if (edit.cover) {
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  const crop = edit.imageCrop ?? FULL_IMAGE_CROP;
+  const sourceWidth = image.naturalWidth * crop.width;
+  const sourceHeight = image.naturalHeight * crop.height;
+  const fitted = containImage(canvas.width, canvas.height, sourceWidth / sourceHeight);
+  context.drawImage(image, crop.x * image.naturalWidth, crop.y * image.naturalHeight, sourceWidth, sourceHeight,
+    fitted.x, fitted.y, fitted.width, fitted.height);
+  return canvasToPng(canvas);
+}
+
+function wrapCanvasText(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
+  const lines: string[] = [];
+  for (const paragraph of text.split(/\r?\n/)) {
+    let line = '';
+    for (const character of paragraph) {
+      if (context.measureText(`${line}${character}`).width > maxWidth && line) {
+        lines.push(line);
+        line = character;
+      } else {
+        line += character;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('삽입 이미지를 읽지 못했습니다.'));
+    image.src = src;
+  });
+}
+
+function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(async (blob) => {
+      if (!blob) { reject(new Error('이미지를 PNG로 변환하지 못했습니다.')); return; }
+      resolve(new Uint8Array(await blob.arrayBuffer()));
+    }, 'image/png');
+  });
 }
 
 function safeFileName(value: string) { return value.replace(/[\\/:*?"<>|]/g, '_'); }

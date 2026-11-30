@@ -1,0 +1,70 @@
+.pdf-crop-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  box-sizing: border-box;
+  padding: 18px;
+  margin: auto;
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-md);
+}
+
+.pdf-crop-dialog::backdrop { background: rgb(12 10 19 / .72); }
+.pdf-crop-dialog h2 { margin: 0 0 4px; font-size: 16px; }
+.pdf-crop-dialog p { margin: 0 0 14px; color: var(--text-secondary); font-size: 12px; }
+
+.pdf-crop-stage {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  touch-action: none;
+  user-select: none;
+  background: #fff;
+  clip-path: inset(-6px);
+}
+
+.pdf-crop-stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: min(55dvh, 480px);
+  pointer-events: none;
+}
+
+.pdf-crop-window {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid white;
+  box-shadow: 0 0 0 1px #7c3aed, 0 0 0 100vmax rgb(14 11 25 / .58);
+  clip-path: inset(-100vmax);
+  cursor: move;
+}
+
+.pdf-crop-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 2px solid #7c3aed;
+  border-radius: 3px;
+  background: white;
+  touch-action: none;
+}
+
+.pdf-crop-handle.nw { top: -7px; left: -7px; cursor: nwse-resize; }
+.pdf-crop-handle.ne { top: -7px; right: -7px; cursor: nesw-resize; }
+.pdf-crop-handle.sw { bottom: -7px; left: -7px; cursor: nesw-resize; }
+.pdf-crop-handle.se { bottom: -7px; right: -7px; cursor: nwse-resize; }
+
+.pdf-crop-dialog footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.pdf-crop-dialog footer :first-child { margin-right: auto; }

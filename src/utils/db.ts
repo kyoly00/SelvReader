@@ -1,5 +1,5 @@
 const DB_NAME = 'selvreader';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export interface PdfMeta {
   id: string;
@@ -61,6 +61,26 @@ export interface ChatMessageRecord {
   createdAt: number;
 }
 
+export interface PdfEditRecord {
+  id: string;
+  documentId: string;
+  page: number;
+  kind: 'text' | 'image';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text?: string;
+  imageDataUrl?: string;
+  imageAspectRatio?: number;
+  imageCrop?: NormalizedRect;
+  fontSize?: number;
+  cover?: boolean;
+  locked?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
@@ -69,7 +89,7 @@ function openDB(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      for (const storeName of ['highlights', 'annotations', 'library', 'pdfFiles', 'chatMessages']) {
+      for (const storeName of ['highlights', 'annotations', 'library', 'pdfFiles', 'chatMessages', 'pdfEdits']) {
         if (!db.objectStoreNames.contains(storeName)) {
           db.createObjectStore(storeName, { keyPath: 'id' });
         }
@@ -122,13 +142,13 @@ export async function dbDelete(storeName: string, key: string): Promise<void> {
 export async function dbDeleteDocument(documentId: string): Promise<void> {
   const db = await openDB();
   const transaction = db.transaction(
-    ['library', 'pdfFiles', 'highlights', 'annotations', 'chatMessages'],
+    ['library', 'pdfFiles', 'highlights', 'annotations', 'chatMessages', 'pdfEdits'],
     'readwrite',
   );
   transaction.objectStore('library').delete(documentId);
   transaction.objectStore('pdfFiles').delete(documentId);
 
-  for (const storeName of ['highlights', 'annotations', 'chatMessages']) {
+  for (const storeName of ['highlights', 'annotations', 'chatMessages', 'pdfEdits']) {
     const store = transaction.objectStore(storeName);
     const request = store.openCursor();
     request.onsuccess = () => {

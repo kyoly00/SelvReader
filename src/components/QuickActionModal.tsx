@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { DEFAULT_PDF_FONT_SIZE, MAX_PDF_FONT_SIZE, MIN_PDF_FONT_SIZE } from '../utils/pdfEditGeometry';
 import './QuickActionModal.css';
 
 type QuickActionIconName = 'explain' | 'highlight' | 'translate' | 'note' | 'ask';
@@ -46,6 +47,7 @@ export interface InlineTranslation {
 export function QuickActionModal({
   x, y, onExplain, onHighlight, onTranslate, onAnnotate, onAiQuestion, onClose,
   isImage = false, translation, anchorElement, anchorX, anchorY,
+  textOverwrite, onOverwriteImage,
 }: {
   x: number;
   y: number;
@@ -60,6 +62,8 @@ export function QuickActionModal({
   anchorElement?: HTMLElement;
   anchorX?: number;
   anchorY?: number;
+  textOverwrite?: { text: string; fontSize: number; onSave: (value: string, size: number) => Promise<void> };
+  onOverwriteImage?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
@@ -67,6 +71,10 @@ export function QuickActionModal({
   const [noteDraft, setNoteDraft] = useState('');
   const [noteSaving, setNoteSaving] = useState(false);
   const [noteError, setNoteError] = useState('');
+  const [overwriteDraft, setOverwriteDraft] = useState<string | null>(null);
+  const [overwriteSize, setOverwriteSize] = useState(String(DEFAULT_PDF_FONT_SIZE));
+  const [overwriteSaving, setOverwriteSaving] = useState(false);
+  const [overwriteError, setOverwriteError] = useState('');
   const [position, setPosition] = useState({ left: x + 10, top: y });
   const [anchorVisible, setAnchorVisible] = useState(true);
 
@@ -98,7 +106,20 @@ export function QuickActionModal({
     }
   };
 
-  const expanded = Boolean(translation || noteEditorOpen);
+  const saveOverwrite = async () => {
+    if (!textOverwrite || !overwriteDraft?.trim() || overwriteSaving) return;
+    setOverwriteSaving(true);
+    setOverwriteError('');
+    try {
+      await textOverwrite.onSave(overwriteDraft, Number(overwriteSize));
+    } catch {
+      setOverwriteError('텍스트를 저장하지 못했습니다. 다시 시도하세요.');
+    } finally {
+      setOverwriteSaving(false);
+    }
+  };
+
+  const expanded = Boolean(translation || noteEditorOpen || overwriteDraft !== null);
 
   useLayoutEffect(() => {
     const element = ref.current;
@@ -138,7 +159,7 @@ export function QuickActionModal({
   return (
     <div className={`quick-action-modal glass animate-fade-in-scale ${expanded ? 'expanded-popover' : ''}${translation ? ' translation-popover' : ''}`} ref={ref}
       role={expanded ? 'dialog' : 'toolbar'}
-      aria-label={expanded ? (translation ? '번역 결과' : '메모 작성') : '선택 영역 빠른 작업'}
+      aria-label={translation ? '번역 결과' : overwriteDraft !== null ? '텍스트 덮어쓰기' : noteEditorOpen ? '메모 작성' : '선택 영역 빠른 작업'}
       style={{
         left: position.left,
         top: position.top,
@@ -159,6 +180,27 @@ export function QuickActionModal({
             {translation.text && <button className="qa-btn" onClick={() => void copyTranslation()}>{copied ? '복사됨' : '복사'}</button>}
           </div>}
         </div>
+      ) : overwriteDraft !== null ? (
+        <form className="qa-note-editor" onSubmit={(event) => { event.preventDefault(); void saveOverwrite(); }}>
+          <div className="qa-translation-header">
+            <strong>텍스트 덮어쓰기</strong>
+            <button type="button" className="qa-close" onClick={onClose} aria-label="텍스트 덮어쓰기 닫기">×</button>
+          </div>
+          <textarea className="qa-note-textarea" aria-label="새 텍스트" rows={3} autoFocus
+            value={overwriteDraft} onFocus={(event) => event.currentTarget.select()}
+            onChange={(event) => setOverwriteDraft(event.target.value)} />
+          {overwriteError && <div className="qa-translation-error" role="alert">{overwriteError}</div>}
+          <div className="qa-note-actions">
+            <label className="pdf-font-size">
+              글자 크기
+              <input type="number" min={MIN_PDF_FONT_SIZE} max={MAX_PDF_FONT_SIZE} step={0.1} required
+                value={overwriteSize} onChange={(event) => setOverwriteSize(event.target.value)} />
+              pt
+            </label>
+            <button type="button" className="qa-btn" onClick={() => setOverwriteDraft(null)} disabled={overwriteSaving}>취소</button>
+            <button type="submit" className="qa-btn qa-btn-accent" disabled={!overwriteDraft.trim() || overwriteSaving}>적용</button>
+          </div>
+        </form>
       ) : noteEditorOpen ? (
         <div className="qa-note-editor">
           <div className="qa-translation-header">
@@ -188,13 +230,23 @@ export function QuickActionModal({
             </button>
           </div>
         </div>
+      ) : isImage ? (
+        <>
+          <button type="button" className="qa-btn qa-btn-accent" onClick={onAiQuestion} title="채팅에 추가 (Q)">채팅에 추가</button>
+          {onOverwriteImage && <button type="button" className="qa-btn" onClick={onOverwriteImage}>이미지 덮어쓰기</button>}
+        </>
       ) : (
         <>
-          <IconActionButton icon="explain" label={isImage ? '이미지 설명' : '설명'} onClick={onExplain} />
-          {!isImage && <IconActionButton icon="highlight" label="하이라이트" shortcut="H" onClick={onHighlight} />}
-          {!isImage && <IconActionButton icon="translate" label="번역" shortcut="T" onClick={onTranslate} />}
-          {!isImage && <IconActionButton icon="note" label="메모" onClick={() => setNoteEditorOpen(true)} />}
+          <IconActionButton icon="explain" label="설명" onClick={onExplain} />
+          <IconActionButton icon="highlight" label="하이라이트" shortcut="H" onClick={onHighlight} />
+          <IconActionButton icon="translate" label="번역" shortcut="T" onClick={onTranslate} />
+          <IconActionButton icon="note" label="메모" onClick={() => setNoteEditorOpen(true)} />
           <IconActionButton icon="ask" label="AI 질문" shortcut="Q" accent onClick={onAiQuestion} />
+          {textOverwrite && <button type="button" className="qa-btn" onClick={() => {
+            setOverwriteError('');
+            setOverwriteSize(String(textOverwrite.fontSize));
+            setOverwriteDraft(textOverwrite.text);
+          }}>텍스트 덮어쓰기</button>}
         </>
       )}
     </div>

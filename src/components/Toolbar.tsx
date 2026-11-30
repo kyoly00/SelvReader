@@ -12,12 +12,14 @@ interface ToolbarProps {
   onToggleLeftPanel: () => void;
   onToggleRightPanel: () => void;
   onToggleRegionSelect: () => void;
+  onAddText: () => void;
+  onAddImage: () => void;
   onFitWidth: () => void;
   onPageNavigate: (page: number) => void;
 }
 
 export function Toolbar({ onExport, onExportPdf, onCopy, onExportHtml, leftPanelOpen, rightPanelOpen, regionSelectMode,
-  onToggleLeftPanel, onToggleRightPanel, onToggleRegionSelect, onFitWidth, onPageNavigate }: ToolbarProps) {
+  onToggleLeftPanel, onToggleRightPanel, onToggleRegionSelect, onAddText, onAddImage, onFitWidth, onPageNavigate }: ToolbarProps) {
   const { currentPdf, currentWebDocument, viewMode, setViewMode, currentPage, totalPages,
     zoom, zoomIn, zoomOut, zoomReset, theme, toggleTheme, setSettingsOpen, setCurrentPdf, setCurrentWebDocument } = useAppStore();
   const back = () => {
@@ -34,9 +36,11 @@ export function Toolbar({ onExport, onExportPdf, onCopy, onExportHtml, leftPanel
       {viewMode === 'reader' && (
         <div className="toolbar-center">
           <button className={`btn toolbar-tool ${regionSelectMode ? 'active' : ''}`}
-            onClick={onToggleRegionSelect} title="그림 영역을 드래그해 질문 (기본 모드에서는 Shift+드래그)">
-            영역 질문
+            onClick={onToggleRegionSelect} aria-pressed={regionSelectMode} title="PDF 영역을 드래그해 선택 (Shift+드래그)">
+            영역 선택
           </button>
+          <button className="btn toolbar-tool" onClick={onAddText} title="현재 페이지에 흰 배경 텍스트 상자 추가">텍스트 추가</button>
+          <button className="btn toolbar-tool" onClick={onAddImage} title="현재 페이지에 이미지 삽입">이미지 추가</button>
           <button className="btn-icon" onClick={zoomOut} title="축소 (-)">−</button>
           <button className="zoom-label" onClick={zoomReset} title="100%로 초기화 (0)">{Math.round(zoom * 100)}%</button>
           <button className="btn-icon" onClick={zoomIn} title="확대 (+)">+</button>

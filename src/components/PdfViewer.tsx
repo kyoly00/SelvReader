@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { useAppStore } from '../stores/appStore';
-import type { AnnotationRecord, HighlightRecord, NormalizedRect } from '../utils/db';
+import type { AnnotationRecord, HighlightRecord, NormalizedRect, PdfEditRecord } from '../utils/db';
+import { PdfEditOverlay } from './PdfEditOverlay';
 import './PdfViewer.css';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -36,15 +37,19 @@ export interface PdfTextSelection {
   anchorElement: HTMLElement;
   anchorX: number;
   anchorY: number;
+  overwriteFontSize?: number;
 }
 
 export interface PdfRegionSelection {
   imageDataUrl: string;
   rect: DOMRect;
   page: number;
+  bounds: NormalizedRect;
+  anchorElement: HTMLElement;
 }
 
 interface RegionDrag {
+  pointerId: number;
   page: number;
   startX: number;
   startY: number;
@@ -78,19 +83,35 @@ function getOutputScale() {
 export function PdfViewer({
   highlights,
   notes,
+  edits = [],
+  selectedEditId = null,
+  onEditSelect,
+  onEditChange,
+  onEditCommit,
+  onEditDelete,
+  onEditToggleLock,
   onOutlineReady,
   onTextSelect,
   regionSelectMode = false,
   onRegionSelect,
+  selectedRegion,
   fitWidthRequest = 0,
   pageNavigationRequest = null,
 }: {
   highlights: HighlightRecord[];
   notes: AnnotationRecord[];
+  edits?: PdfEditRecord[];
+  selectedEditId?: string | null;
+  onEditSelect?: (id: string | null) => void;
+  onEditChange?: (edit: PdfEditRecord) => void;
+  onEditCommit?: (edit: PdfEditRecord) => void;
+  onEditDelete?: (id: string) => void;
+  onEditToggleLock?: (edit: PdfEditRecord) => void;
   onOutlineReady?: (outline: OutlineItem[]) => void;
   onTextSelect?: (selection: PdfTextSelection) => void;
   regionSelectMode?: boolean;
   onRegionSelect?: (selection: PdfRegionSelection) => void;
+  selectedRegion?: { page: number; bounds: NormalizedRect };
   fitWidthRequest?: number;
   pageNavigationRequest?: { page: number; id: number } | null;
 }) {
@@ -332,16 +353,16 @@ export function PdfViewer({
   }, [outputScale, setPageText, zoom]);
 
   useEffect(() => {
-    if (pages.length === 0) return;
+    if (loading || pages.length === 0) return;
     const frame = requestAnimationFrame(() => {
       void renderPage(Math.min(Math.max(currentPage, 1), pages.length));
       if (currentPage < pages.length) void renderPage(currentPage + 1);
     });
     return () => cancelAnimationFrame(frame);
-  }, [currentPage, pages, renderPage]);
+  }, [currentPage, loading, pages, renderPage]);
 
   useEffect(() => {
-    if (pages.length === 0) return;
+    if (loading || pages.length === 0) return;
     observerRef.current?.disconnect();
     observerRef.current = new IntersectionObserver((entries) => {
       for (const entry of entries) {
@@ -354,7 +375,7 @@ export function PdfViewer({
       observerRef.current?.observe(element);
     });
     return () => observerRef.current?.disconnect();
-  }, [pages, renderPage]);
+  }, [loading, pages, renderPage]);
 
   const scrollToPage = useCallback((page: number, behavior: ScrollBehavior = 'smooth') => {
     const container = containerRef.current;
@@ -417,9 +438,10 @@ export function PdfViewer({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (loading || !container) return;
     const handleMouseUp = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest('.page-note-anchor')) return;
+      if (regionSelectMode || event.shiftKey ||
+        (event.target instanceof Element && event.target.closest('.page-note-anchor, .pdf-edit-item'))) return;
       const selection = window.getSelection();
       if (!selection?.toString().trim() || selection.rangeCount === 0) return;
       const range = selection.getRangeAt(0);
@@ -440,16 +462,22 @@ export function PdfViewer({
           width: item.width / pageRect.width,
           height: item.height / pageRect.height,
         }));
+      const startPage = range.startContainer.parentElement?.closest('.page-wrapper');
+      const endPage = range.endContainer.parentElement?.closest('.page-wrapper');
+      const overwriteFontSize = startPage === pageElement && endPage === pageElement
+        ? Math.max(7, Math.min(...rectList.map((item) => item.height)) / zoom / 1.25)
+        : undefined;
       onTextSelect?.({
         text: selection.toString().trim(), rect, page, rects: normalized,
         anchorElement: pageElement,
         anchorX: (rect.left - pageRect.left) / pageRect.width,
         anchorY: (rect.bottom - pageRect.top) / pageRect.height,
+        overwriteFontSize,
       });
     };
     container.addEventListener('mouseup', handleMouseUp);
     return () => container.removeEventListener('mouseup', handleMouseUp);
-  }, [onTextSelect]);
+  }, [loading, onTextSelect, regionSelectMode, zoom]);
 
   const fitToWidth = useCallback(() => {
     const container = containerRef.current;
@@ -526,16 +554,19 @@ export function PdfViewer({
   }, [setCurrentPage]);
 
   const handleRegionPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest('.pdf-link-annotation')) return;
+    if (target?.closest('.pdf-link-annotation, .pdf-edit-item')) return;
     const startsOnText = Boolean(target?.closest('.textLayer span[role="presentation"]'));
     if (!regionSelectMode && !event.shiftKey && startsOnText) return;
     const pageElement = (event.target as Element).closest<HTMLElement>('.page-wrapper');
     if (!pageElement) return;
     event.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    onEditSelect?.(null);
     const rect = pageElement.getBoundingClientRect();
     const drag: RegionDrag = {
+      pointerId: event.pointerId,
       page: Number(pageElement.dataset.page),
       startX: clamp(event.clientX - rect.left, 0, rect.width),
       startY: clamp(event.clientY - rect.top, 0, rect.height),
@@ -545,11 +576,11 @@ export function PdfViewer({
     regionDragRef.current = drag;
     setRegionDrag(drag);
     event.currentTarget.setPointerCapture(event.pointerId);
-  }, [regionSelectMode]);
+  }, [onEditSelect, regionSelectMode]);
 
   const handleRegionPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const drag = regionDragRef.current;
-    if (!drag) return;
+    if (drag?.pointerId !== event.pointerId) return;
     const pageElement = containerRef.current?.querySelector<HTMLElement>(`[data-page="${drag.page}"]`);
     if (!pageElement) return;
     const rect = pageElement.getBoundingClientRect();
@@ -564,17 +595,19 @@ export function PdfViewer({
 
   const handleRegionPointerUp = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const drag = regionDragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
     regionDragRef.current = null;
     setRegionDrag(null);
-    if (!drag) return;
     const pageElement = containerRef.current?.querySelector<HTMLElement>(`[data-page="${drag.page}"]`);
     const canvas = canvasRefs.current.get(drag.page);
     if (!pageElement || !canvas) return;
     const pageRect = pageElement.getBoundingClientRect();
-    const x = Math.min(drag.startX, drag.currentX);
-    const y = Math.min(drag.startY, drag.currentY);
-    const width = Math.abs(drag.currentX - drag.startX);
-    const height = Math.abs(drag.currentY - drag.startY);
+    const endX = clamp(event.clientX - pageRect.left, 0, pageRect.width);
+    const endY = clamp(event.clientY - pageRect.top, 0, pageRect.height);
+    const x = Math.min(drag.startX, endX);
+    const y = Math.min(drag.startY, endY);
+    const width = Math.abs(endX - drag.startX);
+    const height = Math.abs(endY - drag.startY);
     if (width < 12 || height < 12) return;
 
     const sx = x / pageRect.width * canvas.width;
@@ -590,18 +623,24 @@ export function PdfViewer({
       imageDataUrl: output.toDataURL('image/jpeg', 0.9),
       rect: new DOMRect(pageRect.left + x, pageRect.top + y, width, height),
       page: drag.page,
+      anchorElement: pageElement,
+      bounds: { x: x / pageRect.width, y: y / pageRect.height, width: width / pageRect.width, height: height / pageRect.height },
     });
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
   }, [onRegionSelect]);
+
+  const cancelRegionDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (regionDragRef.current?.pointerId !== event.pointerId) return;
+    regionDragRef.current = null;
+    setRegionDrag(null);
+  }, []);
 
   if (loading) return <div className="pdf-loading"><span className="spinner" />PDF 불러오는 중…</div>;
   if (error) return <div className="pdf-loading"><strong>PDF를 열 수 없습니다.</strong><span>{error}</span></div>;
   return (
     <div className={`pdf-viewer-container ${regionSelectMode ? 'region-select-mode' : ''}`}
       ref={containerRef} onScroll={handleScroll} id="pdf-viewer"
-      onPointerDown={handleRegionPointerDown} onPointerMove={handleRegionPointerMove} onPointerUp={handleRegionPointerUp}>
+      onPointerDown={handleRegionPointerDown} onPointerMove={handleRegionPointerMove} onPointerUp={handleRegionPointerUp}
+      onPointerCancel={cancelRegionDrag} onLostPointerCapture={cancelRegionDrag}>
       {renderError && <div className="pdf-render-warning">
         일부 PDF 레이어를 렌더링하지 못했습니다. <span>{renderError}</span>
         {fallbackUrl && <a href={fallbackUrl} target="_blank" rel="noreferrer">Chrome 원본 뷰어 열기</a>}
@@ -665,6 +704,15 @@ export function PdfViewer({
                 ))
               ))}
             </div>
+            <PdfEditOverlay
+              edits={edits.filter((edit) => edit.page === page.pageNum)}
+              selectedId={selectedEditId}
+              onSelect={(id) => onEditSelect?.(id)}
+              onChange={(edit) => onEditChange?.(edit)}
+              onCommit={(edit) => onEditCommit?.(edit)}
+              onDelete={(id) => onEditDelete?.(id)}
+              onToggleLock={(edit) => onEditToggleLock?.(edit)}
+            />
             {notes.filter((note) => note.page === page.pageNum).map((note, index) => {
               const top = note.rects?.[0] ? `${Math.min(88, Math.max(2, note.rects[0].y * 100))}%` : `${18 + index * 34}px`;
               return (
@@ -684,8 +732,13 @@ export function PdfViewer({
                 </div>
               );
             })}
-            {regionDrag?.page === page.pageNum && (
+            {regionDrag?.page === page.pageNum ? (
               <div className="region-selection-box" style={regionStyle(regionDrag)} />
+            ) : selectedRegion?.page === page.pageNum && (
+              <div className="region-selection-box" style={{
+                left: `${selectedRegion.bounds.x * 100}%`, top: `${selectedRegion.bounds.y * 100}%`,
+                width: `${selectedRegion.bounds.width * 100}%`, height: `${selectedRegion.bounds.height * 100}%`,
+              }} />
             )}
           </div>
         ))}
