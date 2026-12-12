@@ -119,7 +119,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0 || details.tabId < 0) return;
-  if (!/^https?:|^file:/i.test(details.url)) return;
+  if (!/^file:/i.test(details.url)) return;
   if (!/\.pdf(?:$|[?#])/i.test(details.url)) return;
   getSettings().then((settings) => {
     if (settings.enabled && settings.autoOpenPdf) openPdf(details.url, details.tabId);
@@ -127,22 +127,32 @@ chrome.webNavigation.onBeforeNavigate.addListener((details) => {
 });
 
 const recentlyRedirected = new Map();
+const tabContentTypes = new Map();
+
+function isPdfContentType(value) {
+  return String(value || '').split(';', 1)[0].trim().toLowerCase() === 'application/pdf';
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => tabContentTypes.delete(tabId));
 
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.type !== 'main_frame' || details.tabId < 0) return;
-    if (!/^https?:/i.test(details.url) || /\.pdf(?:$|[?#])/i.test(details.url)) return;
+    if (!/^https?:/i.test(details.url)) return;
     const contentType = details.responseHeaders?.find(
       (header) => header.name.toLowerCase() === 'content-type',
     )?.value;
-    if (!contentType?.toLowerCase().includes('application/pdf')) return;
+    tabContentTypes.set(details.tabId, { url: details.url, contentType });
+    if (!isPdfContentType(contentType) || details.statusCode < 200 || details.statusCode >= 300) return;
 
     const lastUrl = recentlyRedirected.get(details.tabId);
     if (lastUrl === details.url) return;
     recentlyRedirected.set(details.tabId, details.url);
     setTimeout(() => recentlyRedirected.delete(details.tabId), 5000);
-    getSettings().then((settings) => {
-      if (settings.enabled && settings.autoOpenPdf) openPdf(details.url, details.tabId);
+    getSettings().then(async (settings) => {
+      if (!settings.enabled || !settings.autoOpenPdf) return;
+      const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+      if (tab && (tab.pendingUrl || tab.url) === details.url) openPdf(details.url, details.tabId);
     });
   },
   { urls: ['<all_urls>'], types: ['main_frame'] },
@@ -226,8 +236,21 @@ async function handleMessage(message, sender) {
     case 'OPEN_CURRENT_TAB_PDF': {
       const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       const tab = tabs[0];
-      if (!tab?.url || !/\.pdf(?:$|[?#])/i.test(tab.url)) throw new Error('현재 탭에서 PDF 주소를 찾지 못했습니다.');
+      if (!tab?.url) throw new Error('현재 탭에서 PDF 주소를 찾지 못했습니다.');
       if (!(await getSettings()).enabled) throw new Error('SelvReader 웹 도구가 꺼져 있습니다.');
+      if (/^https?:/i.test(tab.url)) {
+        const cached = tabContentTypes.get(tab.id);
+        let contentType = cached?.url === tab.url ? cached.contentType : null;
+        if (!contentType) {
+          const response = await fetch(tab.url, { credentials: 'include' });
+          contentType = response.headers.get('content-type');
+          await response.body?.cancel();
+          if (!response.ok) throw new Error(`현재 탭을 확인하지 못했습니다. (${response.status})`);
+        }
+        if (!isPdfContentType(contentType)) throw new Error('현재 탭의 응답이 PDF가 아닙니다.');
+      } else if (!/^file:/i.test(tab.url) || !/\.pdf(?:$|[?#])/i.test(tab.url)) {
+        throw new Error('현재 탭에서 PDF 주소를 찾지 못했습니다.');
+      }
       openPdf(tab.url, tab.id);
       return {};
     }
