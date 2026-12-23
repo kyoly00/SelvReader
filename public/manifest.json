@@ -4,6 +4,12 @@
   "description": "PDF와 ChatGPT/Gemini 답변을 읽고 질문하고 정리하는 개인용 AI 리더",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
+  "mime_types_handler": {
+    "application/pdf": {
+      "handler_url": "pdf-handler.html",
+      "can_embed": false
+    }
+  },
   "action": {
     "default_title": "SelvReader 설정",
     "default_popup": "popup.html"

@@ -4,6 +4,7 @@ const SESSION_KEY = 'selvreader-session-key';
 const WEB_DOCUMENT_PREFIX = 'selvreader-webdoc:';
 const READER_SESSION_PREFIX = 'selvreader-reader-session:';
 const SIDE_PANEL_CONTEXT_PREFIX = 'selvreader-sidepanel-context:';
+const mimeHandler = globalThis.browser?.mimeHandler || chrome.mimeHandler;
 let contextMenuGeneration = 0;
 
 const DEFAULT_SETTINGS = {
@@ -105,7 +106,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
   if (info.menuItemId === 'selvreader-open-pdf' && info.linkUrl) {
     if (!(await getSettings()).enabled) return;
-    openPdf(info.linkUrl, tab?.id);
+    await openPdf(info.linkUrl, tab?.id).catch(() => {});
     return;
   }
 
@@ -119,14 +120,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0 || details.tabId < 0) return;
+  tabContentTypes.delete(details.tabId);
+  if (mimeHandler) return;
   if (!/^file:/i.test(details.url)) return;
   if (!/\.pdf(?:$|[?#])/i.test(details.url)) return;
   getSettings().then((settings) => {
-    if (settings.enabled && settings.autoOpenPdf) openPdf(details.url, details.tabId);
+    if (settings.enabled && settings.autoOpenPdf) void openPdf(details.url, details.tabId, true).catch(() => {});
   });
 });
 
-const recentlyRedirected = new Map();
 const tabContentTypes = new Map();
 
 function isPdfContentType(value) {
@@ -135,6 +137,30 @@ function isPdfContentType(value) {
 
 chrome.tabs.onRemoved.addListener((tabId) => tabContentTypes.delete(tabId));
 
+async function openDetectedPdf(tabId, url) {
+  if (mimeHandler) return;
+  const detection = tabContentTypes.get(tabId);
+  if (!detection || detection.url !== url || detection.opening || !isPdfContentType(detection.contentType)) return;
+  const settings = await getSettings();
+  if (!settings.enabled || !settings.autoOpenPdf || tabContentTypes.get(tabId) !== detection) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || (tab.pendingUrl || tab.url) !== url || tabContentTypes.get(tabId) !== detection || detection.opening) return;
+  detection.opening = true;
+  try {
+    await openPdf(url, tabId, true);
+  } catch {
+    // Keep the original browser PDF available if the server rejects a second request.
+  }
+}
+
+chrome.webNavigation.onCommitted.addListener((details) => {
+  if (details.frameId === 0 && details.tabId >= 0) void openDetectedPdf(details.tabId, details.url);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'complete' && tab.url) void openDetectedPdf(tabId, tab.url);
+});
+
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.type !== 'main_frame' || details.tabId < 0) return;
@@ -142,18 +168,9 @@ chrome.webRequest.onHeadersReceived.addListener(
     const contentType = details.responseHeaders?.find(
       (header) => header.name.toLowerCase() === 'content-type',
     )?.value;
-    tabContentTypes.set(details.tabId, { url: details.url, contentType });
-    if (!isPdfContentType(contentType) || details.statusCode < 200 || details.statusCode >= 300) return;
-
-    const lastUrl = recentlyRedirected.get(details.tabId);
-    if (lastUrl === details.url) return;
-    recentlyRedirected.set(details.tabId, details.url);
-    setTimeout(() => recentlyRedirected.delete(details.tabId), 5000);
-    getSettings().then(async (settings) => {
-      if (!settings.enabled || !settings.autoOpenPdf) return;
-      const tab = await chrome.tabs.get(details.tabId).catch(() => null);
-      if (tab && (tab.pendingUrl || tab.url) === details.url) openPdf(details.url, details.tabId);
-    });
+    if (details.statusCode < 200 || details.statusCode >= 300) return;
+    tabContentTypes.set(details.tabId, { url: details.url, contentType, opening: false });
+    if (isPdfContentType(contentType)) void openDetectedPdf(details.tabId, details.url);
   },
   { urls: ['<all_urls>'], types: ['main_frame'] },
   ['responseHeaders'],
@@ -238,20 +255,19 @@ async function handleMessage(message, sender) {
       const tab = tabs[0];
       if (!tab?.url) throw new Error('현재 탭에서 PDF 주소를 찾지 못했습니다.');
       if (!(await getSettings()).enabled) throw new Error('SelvReader 웹 도구가 꺼져 있습니다.');
-      if (/^https?:/i.test(tab.url)) {
-        const cached = tabContentTypes.get(tab.id);
-        let contentType = cached?.url === tab.url ? cached.contentType : null;
-        if (!contentType) {
-          const response = await fetch(tab.url, { credentials: 'include' });
-          contentType = response.headers.get('content-type');
-          await response.body?.cancel();
-          if (!response.ok) throw new Error(`현재 탭을 확인하지 못했습니다. (${response.status})`);
-        }
-        if (!isPdfContentType(contentType)) throw new Error('현재 탭의 응답이 PDF가 아닙니다.');
-      } else if (!/^file:/i.test(tab.url) || !/\.pdf(?:$|[?#])/i.test(tab.url)) {
+      if (mimeHandler && typeof tab.id === 'number') {
+        const frames = await chrome.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => []);
+        if (frames?.some((frame) => frame.url === chrome.runtime.getURL('pdf-handler.html'))) return {};
+      }
+      if (!/^https?:/i.test(tab.url) && (!/^file:/i.test(tab.url) || !/\.pdf(?:$|[?#])/i.test(tab.url))) {
         throw new Error('현재 탭에서 PDF 주소를 찾지 못했습니다.');
       }
-      openPdf(tab.url, tab.id);
+      try {
+        await openPdf(tab.url, tab.id, true);
+      } catch (error) {
+        if (mimeHandler) throw new Error(`${normalizeError(error)} PDF 자동 열기를 켜고 원본 링크를 새로 열거나 Chrome에서 PDF를 저장한 뒤 라이브러리로 가져오세요.`);
+        throw error;
+      }
       return {};
     }
     case 'AI_REQUEST':
@@ -319,12 +335,51 @@ async function setSidePanelEnabled(enabled) {
   await chrome.sidePanel.setOptions({ path: 'sidepanel.html', enabled });
 }
 
-function openPdf(url, tabId) {
-  const readerUrl = `${APP_URL}?pdf=${encodeURIComponent(url)}`;
-  if (typeof tabId === 'number' && tabId >= 0) {
-    chrome.tabs.update(tabId, { url: readerUrl });
-  } else {
-    chrome.tabs.create({ url: readerUrl });
+async function openPdf(url, tabId, verifyCurrentTab = false) {
+  const query = new URLSearchParams({ pdf: url });
+  let cacheKey;
+  let cache;
+  if (/^https?:/i.test(url)) {
+    let data;
+    let failure = '';
+    for (const credentials of ['include', 'omit']) {
+      try {
+        const response = await fetch(url, { credentials, redirect: 'follow', cache: 'default' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (Number(response.headers.get('content-length')) > 250 * 1024 * 1024) {
+          await response.body?.cancel();
+          throw new Error('250MB를 초과합니다.');
+        }
+        const bytes = await response.arrayBuffer();
+        if (bytes.byteLength > 250 * 1024 * 1024) throw new Error('250MB를 초과합니다.');
+        if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes('%PDF-')) throw new Error('PDF 원본 대신 다른 응답을 받았습니다.');
+        data = bytes;
+        break;
+      } catch (error) {
+        failure = error.message;
+      }
+    }
+    if (!data) throw new Error(`PDF 원본을 다운로드하지 못했습니다. ${failure}`);
+    cache = await caches.open('selvreader-pdf-transfer');
+    const transferId = crypto.randomUUID();
+    cacheKey = `https://selvreader.invalid/pdf-transfer/${transferId}`;
+    await cache.put(cacheKey, new Response(data, { headers: { 'Content-Type': 'application/pdf' } }));
+    query.set('transfer', transferId);
+  }
+  const readerUrl = `${APP_URL}?${query.toString()}`;
+  try {
+    if (typeof tabId === 'number' && tabId >= 0) {
+      if (verifyCurrentTab) {
+        const tab = await chrome.tabs.get(tabId);
+        if ((tab.pendingUrl || tab.url) !== url) throw new Error('현재 탭의 주소가 변경되었습니다.');
+      }
+      await chrome.tabs.update(tabId, { url: readerUrl });
+    } else {
+      await chrome.tabs.create({ url: readerUrl });
+    }
+  } catch (error) {
+    if (cache && cacheKey) await cache.delete(cacheKey);
+    throw error;
   }
 }
 
@@ -369,6 +424,11 @@ async function updateToggleSettings(next) {
 
 async function syncActionUi({ rebuildMenus = true } = {}) {
   const settings = await getSettings();
+  if (mimeHandler) {
+    await mimeHandler.setMimeHandlerOptions('application/pdf', {
+      enabled: settings.enabled && settings.autoOpenPdf,
+    });
+  }
   await chrome.action.setBadgeText({ text: settings.enabled ? '' : 'OFF' });
   await chrome.action.setBadgeBackgroundColor({ color: settings.enabled ? '#7c3aed' : '#dc2626' });
   await chrome.action.setTitle({ title: settings.enabled

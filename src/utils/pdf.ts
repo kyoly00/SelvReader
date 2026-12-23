@@ -23,6 +23,28 @@ export function looksLikePdf(buffer: ArrayBuffer): boolean {
 
 const MAX_PDF_SIZE = 250 * 1024 * 1024;
 
+interface MimeHandlerApi {
+  getStreamInfo(): Promise<{ originalUrl: string; streamUrl: string }>;
+  abortAndFallbackToNativeHandler(): Promise<void>;
+}
+
+export function getPdfMimeHandler(): MimeHandlerApi | undefined {
+  const runtime = globalThis as typeof globalThis & {
+    browser?: { mimeHandler?: MimeHandlerApi };
+    chrome?: { mimeHandler?: MimeHandlerApi };
+  };
+  return runtime.browser?.mimeHandler || runtime.chrome?.mimeHandler;
+}
+
+export async function readPdfStream(streamUrl: string): Promise<ArrayBuffer> {
+  const response = await fetch(streamUrl);
+  if (!response.ok) throw new Error(`PDF 스트림 오류 (HTTP ${response.status})`);
+  const data = await response.arrayBuffer();
+  if (data.byteLength > MAX_PDF_SIZE) throw new Error('250MB를 초과합니다');
+  if (!looksLikePdf(data)) throw new Error('유효한 PDF 스트림이 아닙니다.');
+  return data;
+}
+
 /** Downloads the original bytes so PDF.js never depends on a site's embedded viewer. */
 export async function downloadPdf(inputUrl: string): Promise<ArrayBuffer> {
   const candidates = pdfDownloadCandidates(inputUrl);
@@ -33,7 +55,7 @@ export async function downloadPdf(inputUrl: string): Promise<ArrayBuffer> {
       try {
         const response = await fetch(url, {
           credentials,
-          cache: 'no-store',
+          cache: 'default',
           redirect: 'follow',
           headers: { Accept: 'application/pdf,application/octet-stream;q=0.9,*/*;q=0.1' },
         });

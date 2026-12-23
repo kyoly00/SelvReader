@@ -9,6 +9,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
+        pdfHandler: resolve(__dirname, 'pdf-handler.html'),
         sidepanel: resolve(__dirname, 'sidepanel.html'),
       },
     },

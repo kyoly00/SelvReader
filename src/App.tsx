@@ -13,6 +13,7 @@ import webDocumentVisualStyles from './components/WebDocumentVisuals.css?inline'
 import type { WebTextSelection } from './components/WebDocumentView';
 import {
   dbDelete,
+  dbGet,
   dbGetByDocument,
   dbPut,
   type AnnotationRecord,
@@ -20,10 +21,11 @@ import {
   type HighlightRecord,
   type NormalizedRect,
   type PdfEditRecord,
+  type PdfMeta,
 } from './utils/db';
 import { getWebDocument, requestAI, type AIAction, type WebDocument } from './utils/extension';
 import { buildSmartContext } from './utils/context';
-import { createPdfId, downloadPdf, pdfNameFromUrl } from './utils/pdf';
+import { createPdfId, downloadPdf, getPdfMimeHandler, pdfNameFromUrl, readPdfStream } from './utils/pdf';
 import { containImage, FULL_IMAGE_CROP, PDF_TEXT_LINE_HEIGHT, pdfFontSize, textBoxHeight } from './utils/pdfEditGeometry';
 import './App.css';
 
@@ -90,6 +92,8 @@ function App() {
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
+  const [pdfOpening, setPdfOpening] = useState(false);
+  const [pdfOpenError, setPdfOpenError] = useState('');
   const [leftPanelWidth, setLeftPanelWidth] = useState(260);
   const [rightPanelWidth, setRightPanelWidth] = useState(380);
   const [leftPanelOpen, setLeftPanelOpen] = useState(() => localStorage.getItem('selvreader-left-panel') !== 'closed');
@@ -113,13 +117,37 @@ function App() {
     initializedRef.current = true;
     const params = new URLSearchParams(location.search);
     const pdfUrl = params.get('pdf');
+    const pdfId = params.get('pdfid');
     const webDocumentId = params.get('webdoc');
     const action = params.get('action');
     if (action === 'explain' || action === 'translate') initialActionRef.current = action;
     initialComposeRef.current = params.get('compose') === '1';
 
-    if (pdfUrl) {
-      void loadPdfFromUrl(pdfUrl, setCurrentPdf, setViewMode).catch((error: Error) => setAiError(error.message));
+    if (location.pathname.endsWith('/pdf-handler.html') && getPdfMimeHandler()) {
+      setPdfOpening(true);
+      const handler = getPdfMimeHandler()!;
+      void handler.getStreamInfo().then(async ({ originalUrl, streamUrl }) => {
+        const data = await readPdfStream(streamUrl);
+        await storeOpenedPdf(originalUrl, data, setCurrentPdf, setViewMode, false);
+      }).catch(async (error: Error) => {
+        setPdfOpenError(error.message);
+        await handler.abortAndFallbackToNativeHandler().catch(() => {});
+      }).finally(() => setPdfOpening(false));
+    } else if (pdfId) {
+      setPdfOpening(true);
+      void Promise.all([
+        dbGet<PdfMeta>('library', pdfId),
+        dbGet<{ data: ArrayBuffer }>('pdfFiles', pdfId),
+      ]).then(([meta, file]) => {
+        if (!meta || !file) throw new Error('저장된 PDF를 찾을 수 없습니다.');
+        setCurrentPdf({ id: pdfId, name: meta.name, data: file.data, url: meta.sourceUrl });
+        setViewMode('reader');
+      }).catch((error: Error) => setPdfOpenError(error.message)).finally(() => setPdfOpening(false));
+    } else if (pdfUrl) {
+      setPdfOpening(true);
+      void loadPdfFromUrl(pdfUrl, setCurrentPdf, setViewMode, params.get('transfer'))
+        .catch((error: Error) => setPdfOpenError(error.message))
+        .finally(() => setPdfOpening(false));
     } else if (webDocumentId) {
       void getWebDocument(webDocumentId).then((document) => {
         if (!document) throw new Error('가져온 웹 답변을 찾을 수 없습니다.');
@@ -636,7 +664,11 @@ function App() {
         onPageNavigate={(page) => setPageNavigationRequest({ page, id: Date.now() })} />
       <input ref={editImageInputRef} type="file" accept="image/*" hidden onChange={(event) => void addImageEdit(event)} />
       <div className={`app-content ${viewMode !== 'library' ? 'reader-layout' : ''}`}>
-        {viewMode === 'library' ? <LibraryView /> : (
+        {viewMode === 'library' ? <>
+          {pdfOpening && <div className="pdf-open-status" role="status">PDF를 불러오는 중…</div>}
+          {pdfOpenError && <div className="pdf-open-status" role="alert">{pdfOpenError}</div>}
+          <LibraryView />
+        </> : (
           <>
             {viewMode === 'reader' && leftPanelOpen && <>
               <aside className="panel panel-left glass" style={{ width: leftPanelWidth }}><TocPanel outline={outline} /></aside>
@@ -694,13 +726,30 @@ async function loadPdfFromUrl(
   url: string,
   setCurrentPdf: ReturnType<typeof useAppStore.getState>['setCurrentPdf'],
   setViewMode: ReturnType<typeof useAppStore.getState>['setViewMode'],
+  transferId: string | null,
 ) {
-  const data = await downloadPdf(url);
+  const cache = transferId ? await caches.open('selvreader-pdf-transfer') : null;
+  const key = `https://selvreader.invalid/pdf-transfer/${transferId}`;
+  const response = await cache?.match(key);
+  const data = response ? await response.arrayBuffer() : await downloadPdf(url);
+  await storeOpenedPdf(url, data, setCurrentPdf, setViewMode);
+  if (response) await cache?.delete(key);
+}
+
+async function storeOpenedPdf(
+  url: string,
+  data: ArrayBuffer,
+  setCurrentPdf: ReturnType<typeof useAppStore.getState>['setCurrentPdf'],
+  setViewMode: ReturnType<typeof useAppStore.getState>['setViewMode'],
+  updateUrl = true,
+) {
   const id = await createPdfId(data);
   const name = pdfNameFromUrl(url);
   const now = Date.now();
-  await dbPut('library', { id, name, sourceUrl: url, addedAt: now, lastOpened: now, size: data.byteLength });
+  const existing = await dbGet<PdfMeta>('library', id);
+  await dbPut('library', { ...existing, id, name, sourceUrl: url, addedAt: existing?.addedAt || now, lastOpened: now, size: data.byteLength });
   await dbPut('pdfFiles', { id, data });
+  if (updateUrl) history.replaceState(null, '', `${location.pathname}?pdfid=${encodeURIComponent(id)}`);
   setCurrentPdf({ id, name, data, url });
   setViewMode('reader');
 }
